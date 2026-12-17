@@ -161,9 +161,9 @@ public:
     ~DpiRegistry() {
         for (void* h : handles) {
             if (h) {
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
                 dlclose(h);
-#else
+#elif defined(_WIN32)
                 FreeLibrary(static_cast<HMODULE>(h));
 #endif
             }
@@ -172,7 +172,7 @@ public:
     }
 
     bool load_library_file(const std::string& path) {
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #ifndef RTLD_NODELETE
 #define RTLD_NODELETE 0
 #endif
@@ -182,7 +182,6 @@ public:
         }
         if (h) {
             handles.push_back(h);
-#ifndef _WIN32
             // Scan for Itanium C++ mangled symbols to support companion libraries compiled without extern "C"
             std::string cmd = "nm -D \"" + path + "\" 2>/dev/null";
             FILE* pipe = popen(cmd.c_str(), "r");
@@ -217,10 +216,9 @@ public:
                 }
                 pclose(pipe);
             }
-#endif
             return true;
         }
-#else
+#elif defined(_WIN32)
         HMODULE h = LoadLibraryA(path.c_str());
         if (h) {
             handles.push_back(static_cast<void*>(h));
@@ -273,9 +271,9 @@ public:
         for (void* h : handles) {
             if (!h) continue;
             void* sym = nullptr;
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
             sym = dlsym(h, symbol_name.c_str());
-#else
+#elif defined(_WIN32)
             sym = reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(h), symbol_name.c_str()));
 #endif
             if (sym) {
@@ -285,7 +283,7 @@ public:
         }
 
         // Also check executable's global symbol table (RTLD_DEFAULT)
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #ifdef RTLD_DEFAULT
         void* def_sym = dlsym(RTLD_DEFAULT, symbol_name.c_str());
         if (def_sym) {
