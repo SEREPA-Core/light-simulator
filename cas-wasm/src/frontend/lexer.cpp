@@ -1,0 +1,824 @@
+#include "../../include/frontend/lexer.hpp"
+#include "../../include/frontend/number_parser.hpp"
+#include <cctype>
+#include <stdexcept>
+#include <fstream>
+#include <sstream>
+#include <cmath>
+#include <functional>
+
+bool Lexer::global_timescale_encountered = false;
+uint64_t Lexer::global_timescale_ratio = 1;
+std::string Lexer::global_time_unit_str = "1ns";
+std::string Lexer::global_time_precision_str = "1ps";
+std::string Lexer::global_time_precision_unit = "ps";
+std::vector<std::string> Lexer::global_include_dirs;
+std::unordered_map<std::string, std::string> Lexer::global_defines;
+std::unordered_map<std::string, Lexer::MacroDef> Lexer::global_macro_defs;
+std::string Lexer::global_default_nettype = "wire";
+
+Lexer::Lexer(const std::string& filename, const std::string& source, const std::string& base_dir, std::ostream* debug_stream)
+    : current_dir(base_dir), debug_out(debug_stream) {
+    file_stack.push_back({filename, source, 0, 1});
+    if (debug_out) {
+        *debug_out << "  [Source Accessed] #1: '" << filename << "' (" << source.size() << " bytes)\n";
+    }
+}
+
+char Lexer::peek() const {
+    if (file_stack.empty()) return '\0';
+    const auto& cur = file_stack.back();
+    if (cur.cursor >= cur.src.size()) return '\0';
+    return cur.src[cur.cursor];
+}
+
+char Lexer::peek_next() const {
+    if (file_stack.empty()) return '\0';
+    const auto& cur = file_stack.back();
+    if (cur.cursor + 1 >= cur.src.size()) return '\0';
+    return cur.src[cur.cursor + 1];
+}
+
+char Lexer::advance() {
+    if (file_stack.empty()) return '\0';
+    auto& cur = file_stack.back();
+    if (cur.cursor >= cur.src.size()) return '\0';
+    char c = cur.src[cur.cursor++];
+    if (c == '\n') cur.line++;
+    return c;
+}
+
+std::string Lexer::get_current_location() const {
+    if (file_stack.empty()) return "EOF:0";
+    return file_stack.back().filename + ":" + std::to_string(file_stack.back().line);
+}
+
+Token Lexer::next_token_internal() {
+    skip_whitespace_and_comments();
+    if (file_stack.empty()) return {TokenType::TOKEN_EOF, "", 0, 0, "", 0, 0};
+
+    const std::string cur_file = file_stack.back().filename;
+    const size_t cur_line = file_stack.back().line;
+    char c = peek();
+
+    // Delimiters
+    if (c == '(') { advance(); return {TokenType::TOKEN_LPAREN, "(", 0, 0, cur_file, cur_line, 0}; }
+    if (c == ')') { advance(); return {TokenType::TOKEN_RPAREN, ")", 0, 0, cur_file, cur_line, 0}; }
+    if (c == '\\') {
+        advance();
+        std::string ident = "";
+        while (peek() != '\0' && !std::isspace(peek())) {
+            ident += advance();
+        }
+        return {TokenType::TOKEN_IDENTIFIER, ident, 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '[') {
+        advance();
+        if (peek() == '*') {
+            advance();
+            return {TokenType::TOKEN_REP_CONSEC, "[*", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '+') {
+            if (!file_stack.empty()) {
+                const auto& cur = file_stack.back();
+                size_t p = cur.cursor + 1;
+                while (p < cur.src.size() && (cur.src[p] == ' ' || cur.src[p] == '\t' || cur.src[p] == '\r' || cur.src[p] == '\n')) p++;
+                if (p < cur.src.size() && cur.src[p] == ']') {
+                    advance();
+                    return {TokenType::TOKEN_REP_CONSEC, "[+", 0, 0, cur_file, cur_line, 0};
+                }
+            }
+        }
+        if (peek() == '=') {
+            advance();
+            return {TokenType::TOKEN_REP_NON_CONSEC, "[=", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '-' && peek_next() == '>') {
+            advance(); advance();
+            return {TokenType::TOKEN_REP_GOTO, "[->", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_LBRACKET, "[", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == ']') { advance(); return {TokenType::TOKEN_RBRACKET, "]", 0, 0, cur_file, cur_line, 0}; }
+    if (c == '{') { advance(); return {TokenType::TOKEN_LBRACE, "{", 0, 0, cur_file, cur_line, 0}; }
+    if (c == '}') { advance(); return {TokenType::TOKEN_RBRACE, "}", 0, 0, cur_file, cur_line, 0}; }
+    if (c == ';') { advance(); return {TokenType::TOKEN_SEMICOLON, ";", 0, 0, cur_file, cur_line, 0}; }
+    if (c == ',') { advance(); return {TokenType::TOKEN_COMMA, ",", 0, 0, cur_file, cur_line, 0}; }
+    if (c == '.') { advance(); return {TokenType::TOKEN_DOT, ".", 0, 0, cur_file, cur_line, 0}; }
+    if (c == '#') {
+        advance();
+        if (peek() == '#') {
+            advance();
+            return {TokenType::TOKEN_CYCLE_DELAY, "##", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_HASH, "#", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '@') { advance(); return {TokenType::TOKEN_AT, "@", 0, 0, cur_file, cur_line, 0}; }
+    if (c == '?') { advance(); return {TokenType::TOKEN_QUESTION, "?", 0, 0, cur_file, cur_line, 0}; }
+    if (c == ':') {
+        advance();
+        if (peek() == ':') {
+            advance();
+            return {TokenType::TOKEN_COLON_COLON, "::", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '=') {
+            advance();
+            return {TokenType::TOKEN_COLON_EQ, ":=", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '/' && peek_next() != '/' && peek_next() != '*') {
+            advance();
+            return {TokenType::TOKEN_COLON_DIV, ":/", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_COLON, ":", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '~') { advance(); return {TokenType::TOKEN_TILDE, "~", 0, 0, cur_file, cur_line, 0}; }
+    if (c == '^') {
+        advance();
+        if (peek() == '=') {
+            advance();
+            return {TokenType::TOKEN_XOR_EQUAL, "^=", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_XOR, "^", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '+') {
+        advance();
+        if (peek() == '+') {
+            advance();
+            return {TokenType::TOKEN_PLUS_PLUS, "++", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '=') {
+            advance();
+            return {TokenType::TOKEN_PLUS_EQUAL, "+=", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == ':') {
+            advance();
+            return {TokenType::TOKEN_PLUS_COLON, "+:", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_PLUS, "+", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '-') {
+        advance();
+        if (peek() == '-') {
+            advance();
+            return {TokenType::TOKEN_MINUS_MINUS, "--", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '=') {
+            advance();
+            return {TokenType::TOKEN_MINUS_EQUAL, "-=", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == ':') {
+            advance();
+            return {TokenType::TOKEN_MINUS_COLON, "-:", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '>') {
+            advance();
+            if (peek() == '>') {
+                advance();
+                return {TokenType::TOKEN_NONBLOCKING_TRIGGER, "->>", 0, 0, cur_file, cur_line, 0};
+            }
+            return {TokenType::TOKEN_TRIGGER, "->", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_MINUS, "-", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '*') {
+        advance();
+        if (peek() == '*') { advance(); return {TokenType::TOKEN_POWER, "**", 0, 0, cur_file, cur_line, 0}; }
+        if (peek() == '>') { advance(); return {TokenType::TOKEN_STAR_ARROW, "*>", 0, 0, cur_file, cur_line, 0}; }
+        if (peek() == '=') { advance(); return {TokenType::TOKEN_STAR_EQUAL, "*=", 0, 0, cur_file, cur_line, 0}; }
+        return {TokenType::TOKEN_STAR, "*", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '/') {
+        advance();
+        if (peek() == '=') { advance(); return {TokenType::TOKEN_SLASH_EQUAL, "/=", 0, 0, cur_file, cur_line, 0}; }
+        return {TokenType::TOKEN_SLASH, "/", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '%') {
+        advance();
+        if (peek() == '=') { advance(); return {TokenType::TOKEN_PERCENT_EQUAL, "%=", 0, 0, cur_file, cur_line, 0}; }
+        return {TokenType::TOKEN_PERCENT, "%", 0, 0, cur_file, cur_line, 0};
+    }
+
+    // Multi-character Operators
+    if (c == '&') {
+        advance();
+        if (peek() == '&') { advance(); return {TokenType::TOKEN_LOGICAL_AND, "&&", 0, 0, cur_file, cur_line, 0}; }
+        if (peek() == '=') { advance(); return {TokenType::TOKEN_AND_EQUAL, "&=", 0, 0, cur_file, cur_line, 0}; }
+        return {TokenType::TOKEN_AND, "&", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '|') {
+        advance();
+        if (peek() == '-' && peek_next() == '>') {
+            advance(); advance();
+            return {TokenType::TOKEN_OVERLAP_IMP, "|->", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '=' && peek_next() == '>') {
+            advance(); advance();
+            return {TokenType::TOKEN_NON_OVERLAP_IMP, "|=>", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '=') { advance(); return {TokenType::TOKEN_OR_EQUAL, "|=", 0, 0, cur_file, cur_line, 0}; }
+        if (peek() == '|') { advance(); return {TokenType::TOKEN_LOGICAL_OR, "||", 0, 0, cur_file, cur_line, 0}; }
+        return {TokenType::TOKEN_OR_BIT, "|", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '!') {
+        advance();
+        if (peek() == '=') {
+            advance();
+            if (peek() == '=') {
+                advance();
+                return {TokenType::TOKEN_CASE_NEQ, "!==", 0, 0, cur_file, cur_line, 0};
+            }
+            if (peek() == '?') {
+                advance();
+                return {TokenType::TOKEN_WILD_NEQ, "!=?", 0, 0, cur_file, cur_line, 0};
+            }
+            return {TokenType::TOKEN_NEQ, "!=", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_NOT, "!", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '=') {
+        advance();
+        if (peek() == '=') {
+            advance();
+            if (peek() == '=') {
+                advance();
+                return {TokenType::TOKEN_CASE_EQ, "===", 0, 0, cur_file, cur_line, 0};
+            }
+            if (peek() == '?') {
+                advance();
+                return {TokenType::TOKEN_WILD_EQ, "==?", 0, 0, cur_file, cur_line, 0};
+            }
+            return {TokenType::TOKEN_EQ, "==", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '>') {
+            advance();
+            return {TokenType::TOKEN_FAT_ARROW, "=>", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_EQUAL, "=", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '<') {
+        advance();
+        if (peek() == '-') {
+            advance();
+            if (peek() == '>') {
+                advance();
+                return {TokenType::TOKEN_EQUIV, "<->", 0, 0, cur_file, cur_line, 0};
+            }
+            return {TokenType::TOKEN_LT, "<", 0, 0, cur_file, cur_line, 0};
+        }
+        if (peek() == '=') { advance(); return {TokenType::TOKEN_LE, "<=", 0, 0, cur_file, cur_line, 0}; }
+        if (peek() == '<') {
+            advance();
+            if (peek() == '<') {
+                advance();
+                if (peek() == '=') { advance(); return {TokenType::TOKEN_ASHL_EQUAL, "<<<=", 0, 0, cur_file, cur_line, 0}; }
+                return {TokenType::TOKEN_SHL, "<<<", 0, 0, cur_file, cur_line, 0};
+            }
+            if (peek() == '=') { advance(); return {TokenType::TOKEN_SHL_EQUAL, "<<=", 0, 0, cur_file, cur_line, 0}; }
+            return {TokenType::TOKEN_SHL, "<<", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_LT, "<", 0, 0, cur_file, cur_line, 0};
+    }
+    if (c == '>') {
+        advance();
+        if (peek() == '=') { advance(); return {TokenType::TOKEN_GE, ">=", 0, 0, cur_file, cur_line, 0}; }
+        if (peek() == '>') {
+            advance();
+            if (peek() == '>') {
+                advance();
+                if (peek() == '=') { advance(); return {TokenType::TOKEN_ASHR_EQUAL, ">>>=", 0, 0, cur_file, cur_line, 0}; }
+                return {TokenType::TOKEN_ASHR, ">>>", 0, 0, cur_file, cur_line, 0};
+            }
+            if (peek() == '=') { advance(); return {TokenType::TOKEN_SHR_EQUAL, ">>=", 0, 0, cur_file, cur_line, 0}; }
+            return {TokenType::TOKEN_SHR, ">>", 0, 0, cur_file, cur_line, 0};
+        }
+        return {TokenType::TOKEN_GT, ">", 0, 0, cur_file, cur_line, 0};
+    }
+
+    // Unbased literals: '0, '1, 'x, 'z, and unsized based literals: 'b0, 'h0, etc.
+    if (c == '\'') {
+        if (peek_next() == '0' || peek_next() == '1' || 
+            peek_next() == 'x' || peek_next() == 'X' || 
+            peek_next() == 'z' || peek_next() == 'Z') {
+            advance();
+            char lit = advance();
+            auto pnum = NumberParser::parse_unbased_literal(lit);
+            return {TokenType::TOKEN_NUMBER, pnum.text, pnum.aval, pnum.width, cur_file, cur_line, pnum.bval};
+        }
+        // Support whitespace after apostrophe in unsized based literal, e.g. ' b 0
+        size_t ap_ws = 0;
+        char next_c = '\0';
+        if (!file_stack.empty()) {
+            size_t cur = file_stack.back().cursor + 1;
+            const auto& src = file_stack.back().src;
+            while (cur + ap_ws < src.size() && (src[cur + ap_ws] == ' ' || src[cur + ap_ws] == '\t')) ap_ws++;
+            if (cur + ap_ws < src.size()) next_c = src[cur + ap_ws];
+        }
+        bool is_based = false;
+        if (next_c == 'b' || next_c == 'B' || next_c == 'o' || next_c == 'O' ||
+            next_c == 'd' || next_c == 'D' || next_c == 'h' || next_c == 'H') {
+            is_based = true;
+        } else if (next_c == 's' || next_c == 'S') {
+            char after_s = '\0';
+            if (!file_stack.empty()) {
+                size_t cur = file_stack.back().cursor + 1;
+                const auto& src = file_stack.back().src;
+                size_t cur2 = cur + ap_ws + 1;
+                while (cur2 < src.size() && (src[cur2] == ' ' || src[cur2] == '\t')) cur2++;
+                if (cur2 < src.size()) after_s = src[cur2];
+            }
+            if (after_s == 'b' || after_s == 'B' || after_s == 'o' || after_s == 'O' ||
+                after_s == 'd' || after_s == 'D' || after_s == 'h' || after_s == 'H') {
+                is_based = true;
+            }
+        }
+        if (is_based) {
+            advance(); // consume '\''
+            while (peek() == ' ' || peek() == '\t') advance();
+            bool is_signed = false;
+            if (peek() == 's' || peek() == 'S') {
+                is_signed = true;
+                advance();
+                while (peek() == ' ' || peek() == '\t') advance();
+            }
+            char base = advance();
+            while (peek() == ' ' || peek() == '\t') advance();
+            if (peek() == '-') {
+                throw std::runtime_error("Sign cannot follow base specification per IEEE 1800-2023 5.7.1");
+            }
+            std::string digits;
+            while (std::isxdigit(peek()) || peek() == '_' || peek() == 'x' || peek() == 'X' || peek() == 'z' || peek() == 'Z' || peek() == '?') {
+                if (peek() != '_') digits += peek();
+                advance();
+            }
+            auto pnum = NumberParser::parse_sized_literal(32, is_signed, base, digits);
+            Token tok = {TokenType::TOKEN_NUMBER, pnum.text, pnum.aval, pnum.width, cur_file, cur_line, pnum.bval, false, 0.0, pnum.is_signed};
+            tok.is_sized = false;
+            tok.wide_aval = pnum.wide_aval;
+            tok.wide_bval = pnum.wide_bval;
+            return tok;
+        }
+        advance();
+        return {TokenType::TOKEN_APOSTROPHE, "'", 0, 0, cur_file, cur_line, 0};
+    }
+
+    // Numeric Literals
+    if (std::isdigit(c)) {
+        std::string num_str;
+        while (std::isdigit(peek()) || peek() == '_') {
+            char p = advance();
+            if (p != '_') num_str += p;
+        }
+
+        if (peek() == '.' && (std::isdigit(peek_next()) || peek_next() == '_')) {
+            num_str += advance();
+            while (std::isdigit(peek()) || peek() == '_') {
+                char p = advance();
+                if (p != '_') num_str += p;
+            }
+            if (peek() == 'e' || peek() == 'E') {
+                num_str += advance();
+                if (peek() == '+' || peek() == '-') num_str += advance();
+                while (std::isdigit(peek()) || peek() == '_') {
+                    char p = advance();
+                    if (p != '_') num_str += p;
+                }
+            }
+            std::string tunit = "";
+            if (std::isalpha(peek()) || peek() == '_') {
+                while (std::isalpha(peek()) || peek() == '_') tunit += advance();
+            }
+            double dval = std::stod(num_str);
+            uint64_t aval = static_cast<uint64_t>(dval);
+            Token tok{TokenType::TOKEN_NUMBER, num_str + tunit, aval, 64, cur_file, cur_line, 0, true, dval};
+            if (!tunit.empty()) {
+                if (tunit == "fs" || tunit == "ps" || tunit == "ns" ||
+                    tunit == "us" || tunit == "ms" || tunit == "s") {
+                    tok.is_time_literal = true;
+                    tok.time_fs_real = parse_time_fs_real(num_str + tunit);
+                    tok.time_fs = static_cast<uint64_t>(std::round(tok.time_fs_real));
+                } else {
+                    throw std::runtime_error("Invalid numeric literal: '" + num_str + tunit + "' per IEEE 1800-2023 5.7.1");
+                }
+            }
+            return tok;
+        }
+
+        if ((peek() == 'e' || peek() == 'E') && (std::isdigit(peek_next()) || peek_next() == '+' || peek_next() == '-')) {
+            num_str += advance();
+            if (peek() == '+' || peek() == '-') num_str += advance();
+            while (std::isdigit(peek()) || peek() == '_') {
+                char p = advance();
+                if (p != '_') num_str += p;
+            }
+            std::string tunit = "";
+            if (std::isalpha(peek()) || peek() == '_') {
+                while (std::isalpha(peek()) || peek() == '_') tunit += advance();
+            }
+            double dval = std::stod(num_str);
+            uint64_t aval = static_cast<uint64_t>(dval);
+            Token tok{TokenType::TOKEN_NUMBER, num_str + tunit, aval, 64, cur_file, cur_line, 0, true, dval};
+            if (!tunit.empty()) {
+                if (tunit == "fs" || tunit == "ps" || tunit == "ns" ||
+                    tunit == "us" || tunit == "ms" || tunit == "s") {
+                    tok.is_time_literal = true;
+                    tok.time_fs_real = parse_time_fs_real(num_str + tunit);
+                    tok.time_fs = static_cast<uint64_t>(std::round(tok.time_fs_real));
+                } else {
+                    throw std::runtime_error("Invalid numeric literal: '" + num_str + tunit + "' per IEEE 1800-2023 5.7.1");
+                }
+            }
+            return tok;
+        }
+
+        if (std::isalpha(peek()) || peek() == '_') {
+            std::string alnum_part = "";
+            while (std::isalnum(peek()) || peek() == '_') alnum_part += advance();
+            if (num_str == "1" && alnum_part == "step") {
+                return {TokenType::TOKEN_1STEP, "1step", 0, 0, cur_file, cur_line, 0};
+            }
+            if (alnum_part == "fs" || alnum_part == "ps" || alnum_part == "ns" ||
+                alnum_part == "us" || alnum_part == "ms" || alnum_part == "s") {
+                uint64_t aval = num_str.empty() ? 0 : std::stoull(num_str);
+                double t_fs_real = parse_time_fs_real(num_str + alnum_part);
+                Token tok = {TokenType::TOKEN_NUMBER, num_str + alnum_part, aval, 64, cur_file, cur_line, 0};
+                tok.is_time_literal = true;
+                tok.time_fs_real = t_fs_real;
+                tok.time_fs = static_cast<uint64_t>(std::round(t_fs_real));
+                return tok;
+            }
+            throw std::runtime_error("Invalid numeric literal: '" + num_str + alnum_part + "' per IEEE 1800-2023 5.7.1");
+        }
+
+        // Sized based literal with optional whitespace between size and apostrophe: e.g. 1 'b x, 32 'd 1
+        size_t ws_ahead = 0;
+        char ahead_c = '\0';
+        if (!file_stack.empty()) {
+            size_t cur = file_stack.back().cursor;
+            const auto& src = file_stack.back().src;
+            while (cur + ws_ahead < src.size() && (src[cur + ws_ahead] == ' ' || src[cur + ws_ahead] == '\t')) ws_ahead++;
+            if (cur + ws_ahead < src.size()) ahead_c = src[cur + ws_ahead];
+        }
+
+        if (ahead_c == '\'') {
+            // Check what follows the apostrophe
+            size_t ap_ws = 1;
+            char next_c = '\0';
+            if (!file_stack.empty()) {
+                size_t cur = file_stack.back().cursor + ws_ahead;
+                const auto& src = file_stack.back().src;
+                while (cur + ap_ws < src.size() && (src[cur + ap_ws] == ' ' || src[cur + ap_ws] == '\t')) ap_ws++;
+                if (cur + ap_ws < src.size()) next_c = src[cur + ap_ws];
+            }
+            bool is_sized_base = false;
+            if (last_token_type != TokenType::TOKEN_HASH) {
+                if (next_c == 'b' || next_c == 'B' || next_c == 'o' || next_c == 'O' ||
+                    next_c == 'd' || next_c == 'D' || next_c == 'h' || next_c == 'H') {
+                    is_sized_base = true;
+                } else if (next_c == 's' || next_c == 'S') {
+                    char after_s = '\0';
+                    if (!file_stack.empty()) {
+                        size_t cur = file_stack.back().cursor + ws_ahead + ap_ws + 1;
+                        const auto& src = file_stack.back().src;
+                        while (cur < src.size() && (src[cur] == ' ' || src[cur] == '\t')) cur++;
+                        if (cur < src.size()) after_s = src[cur];
+                    }
+                    if (after_s == 'b' || after_s == 'B' || after_s == 'o' || after_s == 'O' ||
+                        after_s == 'd' || after_s == 'D' || after_s == 'h' || after_s == 'H') {
+                        is_sized_base = true;
+                    }
+                }
+            }
+
+            if (is_sized_base) {
+                while (ws_ahead > 0) { advance(); ws_ahead--; }
+                uint32_t width = std::stoul(num_str);
+                advance(); // consume '\''
+                while (peek() == ' ' || peek() == '\t') advance();
+                bool is_signed = false;
+                if (peek() == 's' || peek() == 'S') {
+                    is_signed = true;
+                    advance();
+                    while (peek() == ' ' || peek() == '\t') advance();
+                }
+                char base = advance();
+                while (peek() == ' ' || peek() == '\t') advance();
+                if (peek() == '-') {
+                    throw std::runtime_error("Sign cannot follow base specification per IEEE 1800-2023 5.7.1");
+                }
+                std::string digits;
+                while (std::isxdigit(peek()) || peek() == '_' || peek() == 'x' || peek() == 'X' || peek() == 'z' || peek() == 'Z' || peek() == '?') {
+                    if (peek() != '_') digits += peek();
+                    advance();
+                }
+
+                auto pnum = NumberParser::parse_sized_literal(width, is_signed, base, digits);
+                Token tok = {TokenType::TOKEN_NUMBER, pnum.text, pnum.aval, pnum.width, cur_file, cur_line, pnum.bval, false, 0.0, pnum.is_signed};
+                tok.wide_aval = std::move(pnum.wide_aval);
+                tok.wide_bval = std::move(pnum.wide_bval);
+                tok.is_sized = true;
+                return tok;
+            }
+        }
+
+        auto pnum = NumberParser::parse_simple_decimal(num_str);
+        return {TokenType::TOKEN_NUMBER, pnum.text, pnum.aval, pnum.width, cur_file, cur_line, pnum.bval, false, 0.0, pnum.is_signed};
+    }
+
+    // String Literals
+    if (c == '"') {
+        advance();
+        std::string s;
+        while (peek() != '"' && peek() != '\0') {
+            if (peek() == '\\') {
+                advance();
+                char esc = advance();
+                if (esc == '\n') {
+                    // IEEE 1800-2023 §5.9: backslash-newline is a line continuation
+                } else if (esc == '\r') {
+                    if (peek() == '\n') advance();
+                } else if (esc == 'n') {
+                    s += '\n';
+                } else if (esc == 't') {
+                    s += '\t';
+                } else {
+                    s += esc;
+                }
+            } else {
+                s += advance();
+            }
+        }
+        if (peek() == '"') advance();
+        return {TokenType::TOKEN_STRING, s, 0, 0, cur_file, cur_line, 0};
+    }
+
+    // Identifiers and Keywords
+    if (std::isalpha(c) || c == '_' || c == '$') {
+        std::string ident;
+        while (std::isalnum(peek()) || peek() == '_' || peek() == '$') {
+            ident += advance();
+        }
+
+        if (ident == "module" || ident == "macromodule") {
+            design_element_depth++;
+            return {TokenType::TOKEN_MODULE, ident, 0, 0, cur_file, cur_line, 0};
+        }
+        if (ident == "package") {
+            design_element_depth++;
+            return {TokenType::TOKEN_PACKAGE, ident, 0, 0, cur_file, cur_line, 0};
+        }
+        if (ident == "program") {
+            design_element_depth++;
+            return {TokenType::TOKEN_PROGRAM, ident, 0, 0, cur_file, cur_line, 0};
+        }
+        if (ident == "endmodule") {
+            if (design_element_depth > 0) design_element_depth--;
+            return {TokenType::TOKEN_ENDMODULE, ident, 0, 0, cur_file, cur_line, 0};
+        }
+        if (ident == "endpackage") {
+            if (design_element_depth > 0) design_element_depth--;
+            return {TokenType::TOKEN_ENDPACKAGE, ident, 0, 0, cur_file, cur_line, 0};
+        }
+        if (ident == "endprogram") {
+            if (design_element_depth > 0) design_element_depth--;
+            return {TokenType::TOKEN_ENDPROGRAM, ident, 0, 0, cur_file, cur_line, 0};
+        }
+        if (ident == "input") return {TokenType::TOKEN_INPUT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "output") return {TokenType::TOKEN_OUTPUT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "inout") return {TokenType::TOKEN_INOUT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "ref") return {TokenType::TOKEN_REF, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "logic") return {TokenType::TOKEN_LOGIC, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "wire") return {TokenType::TOKEN_WIRE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "wand") return {TokenType::TOKEN_WAND, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "wor") return {TokenType::TOKEN_WOR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "tri") return {TokenType::TOKEN_TRI, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "reg") return {TokenType::TOKEN_REG, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "integer") return {TokenType::TOKEN_INTEGER, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "signed") return {TokenType::TOKEN_SIGNED, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "unsigned") return {TokenType::TOKEN_UNSIGNED, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "parameter") return {TokenType::TOKEN_PARAMETER, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "localparam") return {TokenType::TOKEN_LOCALPARAM, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "defparam") return {TokenType::TOKEN_DEFPARAM, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "assign") return {TokenType::TOKEN_ASSIGN, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "deassign") return {TokenType::TOKEN_DEASSIGN, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "always") return {TokenType::TOKEN_ALWAYS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "always_comb") return {TokenType::TOKEN_ALWAYS_COMB, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "always_ff") return {TokenType::TOKEN_ALWAYS_FF, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "always_latch") return {TokenType::TOKEN_ALWAYS_LATCH, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "task") return {TokenType::TOKEN_TASK, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endtask") return {TokenType::TOKEN_ENDTASK, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "function") return {TokenType::TOKEN_FUNCTION, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endfunction") return {TokenType::TOKEN_ENDFUNCTION, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "automatic") return {TokenType::TOKEN_AUTOMATIC, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "static") return {TokenType::TOKEN_STATIC, ident, 0, 0, cur_file, cur_line, 0};
+
+        if (ident == "for") return {TokenType::TOKEN_FOR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "foreach") return {TokenType::TOKEN_FOREACH, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "while") return {TokenType::TOKEN_WHILE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "repeat") return {TokenType::TOKEN_REPEAT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "forever") return {TokenType::TOKEN_FOREVER, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "fork") return {TokenType::TOKEN_FORK, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "join") return {TokenType::TOKEN_JOIN, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "join_any") return {TokenType::TOKEN_JOIN_ANY, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "join_none") return {TokenType::TOKEN_JOIN_NONE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "disable") return {TokenType::TOKEN_DISABLE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "wait") return {TokenType::TOKEN_WAIT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "event") return {TokenType::TOKEN_EVENT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "typedef") return {TokenType::TOKEN_TYPEDEF, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "enum") return {TokenType::TOKEN_ENUM, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "struct") return {TokenType::TOKEN_STRUCT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "union") return {TokenType::TOKEN_UNION, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "tagged") return {TokenType::TOKEN_TAGGED, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "packed") return {TokenType::TOKEN_PACKED, ident, 0, 0, cur_file, cur_line, 0};
+
+        if (ident == "or") return {TokenType::TOKEN_GATE_OR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "and") return {TokenType::TOKEN_GATE_AND, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "xor") return {TokenType::TOKEN_GATE_XOR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "nand") return {TokenType::TOKEN_GATE_NAND, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "nor") return {TokenType::TOKEN_GATE_NOR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "xnor") return {TokenType::TOKEN_GATE_XNOR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "not") return {TokenType::TOKEN_GATE_NOT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "buf") return {TokenType::TOKEN_GATE_BUF, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "bufif0") return {TokenType::TOKEN_GATE_BUFIF0, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "bufif1") return {TokenType::TOKEN_GATE_BUFIF1, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "notif0") return {TokenType::TOKEN_GATE_NOTIF0, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "notif1") return {TokenType::TOKEN_GATE_NOTIF1, ident, 0, 0, cur_file, cur_line, 0};
+
+        if (ident == "posedge") return {TokenType::TOKEN_POSEDGE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "negedge") return {TokenType::TOKEN_NEGEDGE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "if") return {TokenType::TOKEN_IF, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "else") return {TokenType::TOKEN_ELSE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "case") return {TokenType::TOKEN_CASE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "casez") return {TokenType::TOKEN_CASEZ, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "casex") return {TokenType::TOKEN_CASEX, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "randcase") return {TokenType::TOKEN_RANDCASE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endcase") return {TokenType::TOKEN_ENDCASE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "default") return {TokenType::TOKEN_DEFAULT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "begin") return {TokenType::TOKEN_BEGIN, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "end") return {TokenType::TOKEN_END, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "initial") return {TokenType::TOKEN_INITIAL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "final") return {TokenType::TOKEN_FINAL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$display") return {TokenType::TOKEN_DISPLAY, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$displayb") return {TokenType::TOKEN_DISPLAYB, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$displayo") return {TokenType::TOKEN_DISPLAYO, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$displayh") return {TokenType::TOKEN_DISPLAYH, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$write") return {TokenType::TOKEN_WRITE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$writeb") return {TokenType::TOKEN_WRITEB, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$writeo") return {TokenType::TOKEN_WRITEO, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$writeh") return {TokenType::TOKEN_WRITEH, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$monitor") return {TokenType::TOKEN_MONITOR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$monitorb") return {TokenType::TOKEN_MONITORB, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$monitoro") return {TokenType::TOKEN_MONITORO, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$monitorh") return {TokenType::TOKEN_MONITORH, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$monitoron") return {TokenType::TOKEN_MONITORON, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$monitoroff") return {TokenType::TOKEN_MONITOROFF, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$finish") return {TokenType::TOKEN_FINISH, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$stop") return {TokenType::TOKEN_STOP, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$fatal") return {TokenType::TOKEN_FATAL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$error") return {TokenType::TOKEN_ERROR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$warning") return {TokenType::TOKEN_WARNING, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$info") return {TokenType::TOKEN_INFO, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$exit") return {TokenType::TOKEN_EXIT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$dumpfile") return {TokenType::TOKEN_DUMPFILE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$dumpvars") return {TokenType::TOKEN_DUMPVARS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$") return {TokenType::TOKEN_DOLLAR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "new") return {TokenType::TOKEN_NEW, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "interface") {
+            if (!file_stack.empty()) {
+                const auto& buf = file_stack.back();
+                size_t p = buf.cursor;
+                while (p < buf.src.size() && (buf.src[p] == ' ' || buf.src[p] == '\t' || buf.src[p] == '\r' || buf.src[p] == '\n')) p++;
+                if (p + 5 <= buf.src.size() && buf.src.compare(p, 5, "class") == 0 && (p + 5 == buf.src.size() || (!std::isalnum(buf.src[p + 5]) && buf.src[p + 5] != '_'))) {
+                    // It is 'interface class', not an interface design element
+                } else {
+                    design_element_depth++;
+                }
+            } else {
+                design_element_depth++;
+            }
+            return {TokenType::TOKEN_INTERFACE, ident, 0, 0, cur_file, cur_line, 0};
+        }
+        if (ident == "endinterface") {
+            if (design_element_depth > 0) design_element_depth--;
+            return {TokenType::TOKEN_ENDINTERFACE, ident, 0, 0, cur_file, cur_line, 0};
+        }
+        if (ident == "modport") return {TokenType::TOKEN_MODPORT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "clocking") return {TokenType::TOKEN_CLOCKING, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endclocking") return {TokenType::TOKEN_ENDCLOCKING, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "1step") return {TokenType::TOKEN_1STEP, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "class") return {TokenType::TOKEN_CLASS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endclass") return {TokenType::TOKEN_ENDCLASS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "null") return {TokenType::TOKEN_NULL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "this") return {TokenType::TOKEN_THIS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "bit") return {TokenType::TOKEN_BIT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "return") return {TokenType::TOKEN_RETURN, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "break") return {TokenType::TOKEN_BREAK, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "continue") return {TokenType::TOKEN_CONTINUE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "extends") return {TokenType::TOKEN_EXTENDS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "implements") return {TokenType::TOKEN_IMPLEMENTS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "super") return {TokenType::TOKEN_SUPER, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "virtual") return {TokenType::TOKEN_VIRTUAL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "extern") return {TokenType::TOKEN_EXTERN, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$cast") return {TokenType::TOKEN_CAST, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "rand") return {TokenType::TOKEN_RAND, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "randc") return {TokenType::TOKEN_RANDC, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "constraint") return {TokenType::TOKEN_CONSTRAINT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "dist") return {TokenType::TOKEN_DIST, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "solve") return {TokenType::TOKEN_SOLVE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "before") return {TokenType::TOKEN_BEFORE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "soft") return {TokenType::TOKEN_SOFT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "matches") return {TokenType::TOKEN_MATCHES, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "with") return {TokenType::TOKEN_WITH, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "inside") return {TokenType::TOKEN_INSIDE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "covergroup") return {TokenType::TOKEN_COVERGROUP, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endgroup") return {TokenType::TOKEN_ENDGROUP, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "coverpoint") return {TokenType::TOKEN_COVERPOINT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "bins") return {TokenType::TOKEN_BINS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "cross") return {TokenType::TOKEN_CROSS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "real") return {TokenType::TOKEN_REAL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "shortreal") return {TokenType::TOKEN_SHORTREAL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "property") return {TokenType::TOKEN_PROPERTY, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endproperty") return {TokenType::TOKEN_ENDPROPERTY, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "randsequence") return {TokenType::TOKEN_RANDSEQUENCE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "sequence") return {TokenType::TOKEN_SEQUENCE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endsequence") return {TokenType::TOKEN_ENDSEQUENCE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "assert") return {TokenType::TOKEN_ASSERT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "assume") return {TokenType::TOKEN_ASSUME, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "expect") return {TokenType::TOKEN_EXPECT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "iff") return {TokenType::TOKEN_IFF, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$rose") return {TokenType::TOKEN_ROSE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$fell") return {TokenType::TOKEN_FELL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$stable") return {TokenType::TOKEN_STABLE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$past") return {TokenType::TOKEN_PAST, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "import") return {TokenType::TOKEN_IMPORT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "export") return {TokenType::TOKEN_EXPORT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "pure") return {TokenType::TOKEN_PURE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "context") return {TokenType::TOKEN_CONTEXT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "void") return {TokenType::TOKEN_VOID, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "chandle") return {TokenType::TOKEN_CHANDLE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "semaphore") return {TokenType::TOKEN_SEMAPHORE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "mailbox") return {TokenType::TOKEN_MAILBOX, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "package") return {TokenType::TOKEN_PACKAGE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endpackage") return {TokenType::TOKEN_ENDPACKAGE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "config") return {TokenType::TOKEN_CONFIG, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endconfig") return {TokenType::TOKEN_ENDCONFIG, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "design") return {TokenType::TOKEN_DESIGN, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "liblist") return {TokenType::TOKEN_LIBLIST, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "instance") return {TokenType::TOKEN_INSTANCE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "cell") return {TokenType::TOKEN_CELL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "use") return {TokenType::TOKEN_USE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "program") return {TokenType::TOKEN_PROGRAM, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endprogram") return {TokenType::TOKEN_ENDPROGRAM, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "alias") return {TokenType::TOKEN_ALIAS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "primitive") return {TokenType::TOKEN_PRIMITIVE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endprimitive") return {TokenType::TOKEN_ENDPRIMITIVE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "table") return {TokenType::TOKEN_TABLE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endtable") return {TokenType::TOKEN_ENDTABLE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "specify") return {TokenType::TOKEN_SPECIFY, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endspecify") return {TokenType::TOKEN_ENDSPECIFY, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "ifnone") return {TokenType::TOKEN_IFNONE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$setup") return {TokenType::TOKEN_SYS_SETUP, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$hold") return {TokenType::TOKEN_SYS_HOLD, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$width") return {TokenType::TOKEN_SYS_WIDTH, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$recovery") return {TokenType::TOKEN_SYS_RECOVERY, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$dimensions") return {TokenType::TOKEN_SYS_DIMENSIONS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$unpacked_dimensions") return {TokenType::TOKEN_SYS_UNPACKED_DIMENSIONS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$left") return {TokenType::TOKEN_SYS_LEFT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$right") return {TokenType::TOKEN_SYS_RIGHT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$low") return {TokenType::TOKEN_SYS_LOW, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$high") return {TokenType::TOKEN_SYS_HIGH, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$size") return {TokenType::TOKEN_SYS_SIZE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$increment") return {TokenType::TOKEN_SYS_INCREMENT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$typename") return {TokenType::TOKEN_SYS_TYPENAME, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$countones") return {TokenType::TOKEN_SYS_COUNTONES, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$onehot") return {TokenType::TOKEN_SYS_ONEHOT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$onehot0") return {TokenType::TOKEN_SYS_ONEHOT0, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$isunknown") return {TokenType::TOKEN_SYS_ISUNKNOWN, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$clog2") return {TokenType::TOKEN_SYS_CLOG2, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$countbits") return {TokenType::TOKEN_SYS_COUNTBITS, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$sformatf") return {TokenType::TOKEN_SYS_SFORMATF, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "$sformat") return {TokenType::TOKEN_SYS_SFORMAT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "generate") return {TokenType::TOKEN_GENERATE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "endgenerate") return {TokenType::TOKEN_ENDGENERATE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "genvar") return {TokenType::TOKEN_GENVAR, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "unique") return {TokenType::TOKEN_UNIQUE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "unique0") return {TokenType::TOKEN_UNIQUE0, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "priority") return {TokenType::TOKEN_PRIORITY, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "let") return {TokenType::TOKEN_LET, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "untyped") return {TokenType::TOKEN_UNTYPED, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "type") return {TokenType::TOKEN_TYPE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "force") return {TokenType::TOKEN_FORCE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "release") return {TokenType::TOKEN_RELEASE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "macromodule") return {TokenType::TOKEN_MODULE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "do") return {TokenType::TOKEN_DO, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "specparam") return {TokenType::TOKEN_SPECPARAM, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "interconnect") return {TokenType::TOKEN_INTERCONNECT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "nettype") return {TokenType::TOKEN_NETTYPE, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "global") return {TokenType::TOKEN_GLOBAL, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "timeunit") return {TokenType::TOKEN_TIMEUNIT, ident, 0, 0, cur_file, cur_line, 0};
+        if (ident == "timeprecision") return {TokenType::TOKEN_TIMEPRECISION, ident, 0, 0, cur_file, cur_line, 0};
+
+        return {TokenType::TOKEN_IDENTIFIER, ident, 0, 0, cur_file, cur_line, 0};
+    }
+
+    throw std::runtime_error(cur_file + ":" + std::to_string(cur_line) + ": error: Unknown lexical token '" + c + "'");
+}

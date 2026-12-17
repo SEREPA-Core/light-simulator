@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CAS // Cycle Accurate Simulator Studio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs/editor/editor.main.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./waveviewer/css/waveviewer.css">
+</head>
+<body>
+
+<header>
+    <div class="header-left">
+        <button class="btn btn-secondary" style="padding: 4px 8px;" onclick="toggleOptionsSidebar()" title="Toggle Compiler & Engine Settings">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="brand-logo">
+            <span class="dot"></span>
+            CAS STUDIO
+        </div>
+        <div class="project-pill" style="cursor: pointer;" onclick="if(window.StudioProjects.activeProject) window.StudioProjects.renamePrompt(null, window.StudioProjects.activeProject);" title="Click to rename active project">
+            <span style="color: var(--text-muted);">Project:</span>
+            <span id="active-project-label">[Unsaved Scratchpad]</span>
+        </div>
+    </div>
+
+    <div class="header-actions">
+        <button class="btn btn-secondary" onclick="newProject()">New</button>
+        <button class="btn btn-secondary" onclick="openProjectsModal()">Open...</button>
+        <button class="btn btn-secondary" onclick="saveProjectPrompt()">Save</button>
+        <button id="btn-export-vcd" class="btn btn-secondary" disabled onclick="downloadActiveVcd()">Export .vcd</button>
+        <button id="btn-toggle-inspector" class="btn btn-secondary" onclick="toggleInspectorSidebar()">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+            Inspector
+        </button>
+        <button id="btn-run" class="btn btn-primary" onclick="executeSimulation()">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            Run
+        </button>
+    </div>
+</header>
+
+<div id="main-container">
+    <aside id="options-sidebar">
+        <div class="opt-section">
+            <div class="opt-title">Elaboration Target</div>
+            <div class="opt-field">
+                <label for="cfg-top-module">Top-Level Module</label>
+                <input type="text" id="cfg-top-module" class="opt-input" placeholder="(Auto-detect root)">
+            </div>
+            <div class="opt-field">
+                <label for="cfg-timescale">Timescale Precision</label>
+                <select id="cfg-timescale" class="opt-select">
+                    <option value="1ns" selected>1ns</option>
+                    <option value="100ps">100ps</option>
+                    <option value="10ps">10ps</option>
+                    <option value="1ps">1ps</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="opt-section">
+            <div class="opt-title">Simulator Flags</div>
+            <label class="opt-checkbox-row">
+                <input type="checkbox" id="chk-profiler" unchecked>
+                <span>Enable Profiler & Topology</span>
+            </label>
+            <label class="opt-checkbox-row">
+                <input type="checkbox" id="chk-debug-trace" unchecked>
+                <span>Emit Compiler Phase Trace</span>
+            </label>
+            <label class="opt-checkbox-row">
+                <input type="checkbox" id="chk-vcd-enable" checked onchange="toggleVcdSettingsDrawer(this.checked)">
+                <span>Enable VCD Wave Dump</span>
+            </label>
+
+            <!-- Collapsible VCD Options Drawer -->
+            <div id="vcd-settings-drawer" class="opt-subdrawer">
+                <div class="opt-field">
+                    <label for="cfg-vcd-filename">VCD File Name</label>
+                    <input type="text" id="cfg-vcd-filename" class="opt-input" value="trace.vcd" placeholder="trace.vcd">
+                </div>
+                <div class="opt-field">
+                    <label for="cfg-vcd-levels">Hierarchy Depth ($dumpvars)</label>
+                    <select id="cfg-vcd-levels" class="opt-select">
+                        <option value="0" selected>0 (Entire Design Hierarchy)</option>
+                        <option value="1">1 (Root Testbench Only)</option>
+                        <option value="2">2 (Testbench + DUT)</option>
+                        <option value="3">3 (Up to Submodule Depth 3)</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <div class="opt-section">
+            <div class="opt-title">Debug & Verbosity</div>
+            <label class="opt-checkbox-row">
+                <input type="checkbox" id="chk-opt-display" checked>
+                <span>Enable $display Prints</span>
+            </label>
+            <label class="opt-checkbox-row">
+                <input type="checkbox" id="chk-opt-monitor" checked>
+                <span>Enable $monitor Prints</span>
+            </label>
+            <label class="opt-checkbox-row">
+                <input type="checkbox" id="chk-opt-finish" checked>
+                <span>Enable $finish Summary</span>
+            </label>
+        </div>
+
+        <div class="opt-section" style="border-bottom: none;">
+            <div class="opt-title">Simulator Roadmap</div>
+            <div class="roadmap-item">
+                <span>Gate & Slicing Kernel</span>
+                <span class="roadmap-status done">v0.9.3</span>
+            </div>
+            <div class="roadmap-item">
+                <span>Parameterized Memory</span>
+                <span class="roadmap-status done">v0.9.4</span>
+            </div>
+            <div class="roadmap-item">
+                <span>Modular Frontend & AST</span>
+                <span class="roadmap-status done">v1.0.0</span>
+            </div>
+            <div class="roadmap-item">
+                <span>VeeR EL2 ALU & RV32I</span>
+                <span class="roadmap-status plan">Active</span>
+            </div>
+        </div>
+    </aside>
+
+    <div class="resizer-h" id="left-resizer"></div>
+
+    <div id="workspace">
+        <div id="editors-wrapper">
+            <div class="editor-column" id="col-tb">
+                <div class="editor-header-bar">
+                    <div class="file-tabs-container" id="tb-tabs-list"></div>
+                    <button class="btn-add-tab" onclick="promptNewFile('tb')" title="Add Testbench / Helper File">+</button>
+                </div>
+                <div id="editor-tb" class="editor-body"></div>
+            </div>
+
+            <div class="resizer-h" id="resizer-editors"></div>
+
+            <div class="editor-column" id="col-rtl">
+                <div class="editor-header-bar">
+                    <div class="file-tabs-container" id="rtl-tabs-list"></div>
+                    <button class="btn-add-tab" onclick="promptNewFile('rtl')" title="Add Design / Header File">+</button>
+                </div>
+                <div id="editor-rtl" class="editor-body"></div>
+            </div>
+        </div>
+
+        <div class="resizer-v" id="resizer-main"></div>
+
+        <div id="bottom-wrapper">
+            <div class="tab-bar">
+                <div class="tab-group">
+                    <button class="tab-btn active" id="tab-btn-term" onclick="selectTab('terminal')">Output Console</button>
+                    <button class="tab-btn" id="tab-btn-wave" onclick="selectTab('waveform')">Waveform Viewer</button>
+                </div>
+                <div>
+                    <button class="btn btn-secondary" style="font-size: 11px; padding: 3px 8px;" onclick="clearConsole()">Clear Console</button>
+                </div>
+            </div>
+
+            <div class="tab-viewport">
+                <div id="panel-terminal" class="panel active">CAS Ready.</div>
+
+                <div id="panel-waveform" class="panel">
+                    <div id="wv-container">
+                        <div id="wv-toolbar">
+                            <div class="wv-btn-group">
+                                <button class="wv-btn" onclick="window.WaveApp.zoom(4)">Zoom In (+)</button>
+                                <button class="wv-btn" onclick="window.WaveApp.zoom(-4)">Zoom Out (-)</button>
+                                <button class="wv-btn" onclick="window.WaveCursorManager.setPrimary(0); window.WaveApp.updateLabels(); window.WaveApp.render();">Reset Marker</button>
+                            </div>
+                            <div class="wv-btn-group" style="display: flex; align-items: center; gap: 8px;">
+                                <span>Trace:</span>
+                                <select id="wave-select" class="opt-select" style="font-size: 11px; padding: 2px 6px; max-width: 250px;" onchange="onSelectWaveTrace(this.value)">
+                                    <option value="">(No trace loaded)</option>
+                                </select>
+                                <button class="wv-btn" onclick="deleteSelectedWave()">Delete</button>
+                                <span class="wv-info-pill">Marker: <strong id="wv-lbl-cursor">0 ns</strong></span>
+                                <span class="wv-info-pill">Timescale: <strong id="lbl-timescale">1ns</strong></span>
+                            </div>
+                        </div>
+                        <div id="wv-workspace">
+                            <div id="wv-sidebar">
+                                <div class="wv-sidebar-header">
+                                    <span>SIGNAL NAME</span>
+                                    <span>VALUE</span>
+                                </div>
+                                <div class="wv-sig-list" id="wv-sidebar-list"></div>
+                            </div>
+                            <div id="wv-viewport">
+                                <canvas id="wv-canvas"></canvas>
+                                <div id="wv-empty-overlay">
+                                    <span>No VCD Waveform Loaded.</span>
+                                    <span style="font-size: 11px; color: #475569;">Run a simulation with VCD enabled to view traces.</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="resizer-h" id="right-resizer" style="display: none;"></div>
+
+    <aside id="inspector-sidebar">
+        <div class="sidebar-header">
+            <div class="sidebar-tabs">
+                <button class="sidebar-tab-btn active" id="btn-side-profiler" onclick="switchSidebarTab('profiler')">Profiler & Topology</button>
+                <button class="sidebar-tab-btn" id="btn-side-debug" onclick="switchSidebarTab('debug')">Compiler Debug</button>
+            </div>
+            <button class="btn btn-secondary" style="padding: 2px 6px; font-size: 10px;" onclick="toggleInspectorSidebar()">✕</button>
+        </div>
+
+        <div class="sidebar-body" id="side-tab-profiler">
+            <div class="metric-card">
+                <div class="metric-card-title">
+                    <span>Kernel Execution Profile</span>
+                    <span id="prof-eff" class="metric-value emerald">--% CPU</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">Wallclock Time:</span>
+                    <span class="metric-value sky" id="prof-wall">-- ms</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">User CPU Time:</span>
+                    <span class="metric-value" id="prof-user">-- ms</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">System Kernel Time:</span>
+                    <span class="metric-value" id="prof-sys">-- ms</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">Peak Resident RAM:</span>
+                    <span class="metric-value amber" id="prof-rss">-- MB</span>
+                </div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-card-title">Ingested AST Footprint</div>
+                <div class="metric-row">
+                    <span class="metric-label">Source Bytes Scanned:</span>
+                    <span class="metric-value" id="prof-src-bytes">-- B</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">Modules Elaborated:</span>
+                    <span class="metric-value" id="prof-modules">--</span>
+                </div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-card-title">Engine Data Topology</div>
+                <div class="metric-row">
+                    <span class="metric-label">Nets Vector:</span>
+                    <span class="metric-value" id="prof-nets">--</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">Processes Vector:</span>
+                    <span class="metric-value" id="prof-procs">--</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">Interconnect Slices:</span>
+                    <span class="metric-value" id="prof-slices">--</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">Memory Arrays:</span>
+                    <span class="metric-value" id="prof-rams">--</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">Net Table Load Factor:</span>
+                    <span class="metric-value" id="prof-load">--</span>
+                </div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-card-title">Stratified Scheduler Dynamics</div>
+                <div class="metric-row">
+                    <span class="metric-label">Time Wheel Events:</span>
+                    <span class="metric-value sky" id="prof-events">--</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">Combinational Passes:</span>
+                    <span class="metric-value emerald" id="prof-deltas">--</span>
+                </div>
+                <div class="metric-row">
+                    <span class="metric-label">NBA Commit Rounds:</span>
+                    <span class="metric-value amber" id="prof-nbas">--</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="sidebar-body" id="side-tab-debug" style="display: none;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-size: 11px; font-weight: 600; color: var(--text-muted);">Compiler Phase Trace</span>
+                <span id="debug-status-pill" style="font-size: 10px; background: #064e3b; color: #34d399; padding: 2px 6px; border-radius: 4px;">Clean</span>
+            </div>
+            <div class="debug-trace-box" id="debug-trace-log">No simulation executed yet. Click Run to inspect Phase 1-5 telemetry.</div>
+        </div>
+    </aside>
+</div>
+
+<footer>
+    <div>
+        <span class="status-indicator ready" id="status-bulb"></span>
+        <span id="status-msg">Ready</span>
+    </div>
+    <div>CAS v1.0.0 // Modular Diagnostic Studio</div>
+</footer>
+
+<div class="modal-overlay" id="projects-modal">
+    <div class="modal">
+        <div class="modal-header">
+            <span>Project Explorer</span>
+            <button class="btn btn-secondary" style="padding: 2px 6px;" onclick="closeProjectsModal()">✕</button>
+        </div>
+        <div class="modal-body" id="projects-list">
+            <div style="color: var(--text-muted); font-size: 12px;">Loading projects...</div>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs/loader.min.js"></script>
+<script src="./js/wasm_backend.js"></script>
+<script src="./js/editor.js"></script>
+<script src="./js/console.js"></script>
+<script src="./js/projects.js"></script>
+
+<!-- Modular WaveViewer Engine -->
+<script src="./waveviewer/js/vcd_parser.js"></script>
+<script src="./waveviewer/js/time_ruler.js"></script>
+<script src="./waveviewer/js/signal_renderer.js"></script>
+<script src="./waveviewer/js/cursor_manager.js"></script>
+<script src="./waveviewer/js/signal_tree.js"></script>
+<script src="./waveviewer/js/wave_app.js"></script>
+
+<script src="./js/app.js"></script>
+
+</body>
+</html>

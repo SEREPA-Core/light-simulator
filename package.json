@@ -1,0 +1,14 @@
+{
+  "name": "serepa-site",
+  "version": "1.0.0",
+  "description": "SEREPA: Hardware-Enforced Memory & Register Security Extension for RISC-V CVA6",
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.3"
+  }
+}
