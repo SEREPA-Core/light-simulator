@@ -21,7 +21,7 @@ window.WaveSignalTree = {
             row.title = sig.fullPath;
             row.innerHTML = `
                 <div style="display:flex; align-items:center; gap:6px; overflow:hidden;">
-                    <span style="color:${isBus ? '#38bdf8' : '#10b981'}; font-weight:600;">${sig.name}</span>
+                    <span style="color:${isBus ? '#fca5a5' : '#10b981'}; font-weight:600;">${sig.name}</span>
                     <span class="wv-sig-meta">${isBus ? '[' + (sig.size-1) + ':0]' : 'wire'}</span>
                 </div>
                 <span class="wv-val-cell">${val}</span>

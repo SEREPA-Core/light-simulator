@@ -2,7 +2,7 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    background-color: #0d0e12;
+    background-color: #0b0d10;
     color: #e2e8f0;
     font-family: 'JetBrains Mono', monospace;
     user-select: none;
@@ -11,8 +11,8 @@
 
 #wv-toolbar {
     height: 38px;
-    background-color: #14161d;
-    border-bottom: 1px solid #262933;
+    background-color: #101318;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -28,8 +28,8 @@
 }
 
 .wv-btn {
-    background-color: #1f222b;
-    border: 1px solid #2f3442;
+    background-color: #13171f;
+    border: 1px solid rgba(255, 255, 255, 0.1);
     color: #cbd5e1;
     padding: 4px 8px;
     border-radius: 4px;
@@ -40,18 +40,18 @@
 }
 
 .wv-btn:hover {
-    background-color: #2a2e3b;
-    border-color: #007acc;
+    background-color: rgba(239, 35, 42, 0.18);
+    border-color: #ef232a;
     color: #fff;
 }
 
 .wv-info-pill {
-    background-color: #1c1f26;
-    border: 1px solid #2a2e3b;
+    background-color: #141820;
+    border: 1px solid rgba(239, 35, 42, 0.28);
     padding: 3px 8px;
     border-radius: 4px;
     font-size: 10.5px;
-    color: #38bdf8;
+    color: #fca5a5;
 }
 
 #wv-workspace {

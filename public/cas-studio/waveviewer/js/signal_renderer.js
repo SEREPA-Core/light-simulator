@@ -57,8 +57,8 @@ window.WaveSignalRenderer = {
             if (w <= 0) continue;
 
             const isX = cur.val.includes('x') || cur.val.includes('z');
-            ctx.strokeStyle = isX ? '#ef4444' : '#38bdf8';
-            ctx.fillStyle = isX ? 'rgba(239, 68, 68, 0.15)' : 'rgba(56, 189, 248, 0.12)';
+            ctx.strokeStyle = isX ? '#ef232a' : '#fca5a5';
+            ctx.fillStyle = isX ? 'rgba(239, 35, 42, 0.16)' : 'rgba(239, 35, 42, 0.08)';
             ctx.lineWidth = 1.5;
 
             ctx.beginPath();

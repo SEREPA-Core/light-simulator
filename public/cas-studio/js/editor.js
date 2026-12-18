@@ -46,16 +46,16 @@ endmodule`
                 base: 'vs-dark',
                 inherit: true,
                 rules: [
-                    { token: 'keyword', foreground: '569cd6', fontStyle: 'bold' },
-                    { token: 'identifier', foreground: '9cdcfe' },
-                    { token: 'number', foreground: 'b5cea8' },
-                    { token: 'string', foreground: 'ce9178' },
-                    { token: 'comment', foreground: '6a9955', fontStyle: 'italic' }
+                    { token: 'keyword', foreground: 'ff5c62', fontStyle: 'bold' },
+                    { token: 'identifier', foreground: 'e2e8f0' },
+                    { token: 'number', foreground: 'fca5a5' },
+                    { token: 'string', foreground: 'fdba74' },
+                    { token: 'comment', foreground: '64748b', fontStyle: 'italic' }
                 ],
                 colors: {
-                    'editor.background': '#131418',
-                    'editor.lineHighlightBackground': '#1a1c22',
-                    'editorCursor.foreground': '#007acc'
+                    'editor.background': '#0b0d10',
+                    'editor.lineHighlightBackground': '#141820',
+                    'editorCursor.foreground': '#ef232a'
                 }
             });
 

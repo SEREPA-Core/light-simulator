@@ -211,3 +211,33 @@ body {
 .serepa-wide-table td:nth-child(6) {
   min-width: 280px;
 }
+
+/* Full-screen fit for CLS Studio page */
+.cls-studio-page,
+.cls-studio-page .VPContent,
+.cls-studio-page .VPPage {
+  padding: 0 !important;
+  margin: 0 !important;
+  max-width: 100% !important;
+}
+
+.cls-studio-page .VPFooter {
+  display: none !important;
+}
+
+.cls-studio-shell {
+  width: 100%;
+  height: calc(100dvh - var(--vp-nav-height, 64px));
+  overflow: hidden;
+  display: flex;
+  background-color: #0b0d10;
+}
+
+.cls-studio-frame {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background-color: #0b0d10;
+}
