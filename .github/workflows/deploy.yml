@@ -21,15 +21,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Cache CAS WebAssembly
+        id: cache-cas-wasm
+        uses: actions/cache@v4
+        with:
+          path: |
+            cas-wasm/build/cas.js
+            cas-wasm/build/cas.wasm
+          key: cas-wasm-${{ hashFiles('cas-wasm/src/**', 'cas-wasm/include/**', 'cas-wasm/CMakeLists.txt') }}
+
       - name: Setup Emscripten
+        if: steps.cache-cas-wasm.outputs.cache-hit != 'true'
         uses: mymindstorm/setup-emsdk@v14
         with:
           version: 3.1.64
 
       - name: Build CAS WebAssembly
+        if: steps.cache-cas-wasm.outputs.cache-hit != 'true'
         run: |
           emcmake cmake -B cas-wasm/build -S cas-wasm -DCMAKE_BUILD_TYPE=Release
           cmake --build cas-wasm/build -j$(nproc)
+
+      - name: Copy CAS WebAssembly artifacts
+        run: |
           mkdir -p public/cas-studio/wasm
           cp cas-wasm/build/cas.js public/cas-studio/wasm/cas.js
           cp cas-wasm/build/cas.wasm public/cas-studio/wasm/cas.wasm

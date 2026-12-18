@@ -1,6 +1,8 @@
 ---
 layout: page
 title: CLS Studio
+sidebar: false
+aside: false
 pageClass: cls-studio-page
 ---
 

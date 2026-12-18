@@ -213,24 +213,34 @@ body {
 }
 
 /* Full-screen fit for CLS Studio page */
-.cls-studio-page,
-.cls-studio-page .VPContent,
+.cls-studio-page .VPSidebar,
+.cls-studio-page .VPLocalNav,
+.cls-studio-page .VPFooter {
+  display: none !important;
+}
+
+.cls-studio-page .VPContent {
+  padding: var(--vp-nav-height, 64px) 0 0 0 !important;
+  margin: 0 !important;
+  max-width: 100% !important;
+}
+
 .cls-studio-page .VPPage {
   padding: 0 !important;
   margin: 0 !important;
   max-width: 100% !important;
 }
 
-.cls-studio-page .VPFooter {
-  display: none !important;
-}
-
 .cls-studio-shell {
-  width: 100%;
-  height: calc(100dvh - var(--vp-nav-height, 64px));
+  position: fixed;
+  top: var(--vp-nav-height, 64px);
+  left: 0;
+  right: 0;
+  bottom: 0;
   overflow: hidden;
   display: flex;
   background-color: #0b0d10;
+  z-index: 1;
 }
 
 .cls-studio-frame {
