@@ -36,6 +36,7 @@ endmodule`
     },
     activeTbFile: "testbench.sv",
     activeRtlFile: "design.sv",
+    filePanes: {},
     tbDecorations: [],
     rtlDecorations: [],
 
@@ -46,11 +47,11 @@ endmodule`
                 base: 'vs-dark',
                 inherit: true,
                 rules: [
-                    { token: 'keyword', foreground: 'ff5c62', fontStyle: 'bold' },
-                    { token: 'identifier', foreground: 'e2e8f0' },
-                    { token: 'number', foreground: 'fca5a5' },
-                    { token: 'string', foreground: 'fdba74' },
-                    { token: 'comment', foreground: '64748b', fontStyle: 'italic' }
+                    { token: 'keyword', foreground: '569cd6', fontStyle: 'bold' },
+                    { token: 'identifier', foreground: '9cdcfe' },
+                    { token: 'number', foreground: 'b5cea8' },
+                    { token: 'string', foreground: 'ce9178' },
+                    { token: 'comment', foreground: '6a9955', fontStyle: 'italic' }
                 ],
                 colors: {
                     'editor.background': '#0b0d10',
@@ -87,8 +88,80 @@ endmodule`
                 this.projectFiles[this.activeRtlFile] = this.rtlEditor.getValue();
             });
 
+            this.initFileDropAndImport();
             this.renderTabs();
         });
+    },
+
+    getFilePane(fname) {
+        if (this.filePanes[fname]) return this.filePanes[fname];
+        return (fname.startsWith("tb_") || fname.startsWith("testbench")) ? 'tb' : 'rtl';
+    },
+
+    async importFileList(fileList, pane) {
+        if (!fileList || fileList.length === 0) return;
+        let firstImported = null;
+        for (const file of Array.from(fileList)) {
+            const fname = file.name.replace(/^.*[\\\/]/, '').trim();
+            if (!fname) continue;
+            const text = await file.text();
+            this.projectFiles[fname] = text;
+            this.filePanes[fname] = pane;
+            if (!firstImported) firstImported = fname;
+        }
+        if (firstImported) {
+            if (pane === 'tb') {
+                if (this.activeTbFile && this.tbEditor) {
+                    this.projectFiles[this.activeTbFile] = this.tbEditor.getValue();
+                }
+                this.activeTbFile = firstImported;
+                if (this.tbEditor) this.tbEditor.setValue(this.projectFiles[firstImported]);
+            } else {
+                if (this.activeRtlFile && this.rtlEditor) {
+                    this.projectFiles[this.activeRtlFile] = this.rtlEditor.getValue();
+                }
+                this.activeRtlFile = firstImported;
+                if (this.rtlEditor) this.rtlEditor.setValue(this.projectFiles[firstImported]);
+            }
+            this.renderTabs();
+        }
+    },
+
+    initFileDropAndImport() {
+        const bindPane = (colId, inputId, pane) => {
+            const col = document.getElementById(colId);
+            const inp = document.getElementById(inputId);
+            if (inp) {
+                inp.addEventListener('change', async (e) => {
+                    await this.importFileList(e.target.files, pane);
+                    inp.value = '';
+                });
+            }
+            if (col) {
+                col.addEventListener('dragover', (e) => {
+                    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        col.classList.add('drop-target-active');
+                    }
+                });
+                col.addEventListener('dragleave', (e) => {
+                    if (!col.contains(e.relatedTarget)) {
+                        col.classList.remove('drop-target-active');
+                    }
+                });
+                col.addEventListener('drop', async (e) => {
+                    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        col.classList.remove('drop-target-active');
+                        await this.importFileList(e.dataTransfer.files, pane);
+                    }
+                });
+            }
+        };
+        bindPane('col-tb', 'import-tb-input', 'tb');
+        bindPane('col-rtl', 'import-rtl-input', 'rtl');
     },
 
     renderTabs() {
@@ -101,7 +174,8 @@ endmodule`
             const isTbActive = (fname === this.activeTbFile);
             const isRtlActive = (fname === this.activeRtlFile);
 
-            const isTbFile = fname.startsWith("tb_") || fname.startsWith("testbench");
+            const pane = this.getFilePane(fname);
+            const isTbFile = (pane === 'tb');
             const targetContainer = isTbFile ? tbContainer : rtlContainer;
             const isActive = isTbFile ? isTbActive : isRtlActive;
 
@@ -153,9 +227,15 @@ endmodule`
             return;
         }
 
+        this.filePanes[cleanName] = pane;
         this.projectFiles[cleanName] = `// ${cleanName}\n`;
         if (pane === 'tb') this.switchTab(cleanName, 'tb');
         else this.switchTab(cleanName, 'rtl');
+    },
+
+    importFilesPrompt(pane) {
+        const inp = document.getElementById(pane === 'tb' ? 'import-tb-input' : 'import-rtl-input');
+        if (inp) inp.click();
     },
 
     deleteFile(fname, pane) {
@@ -220,3 +300,4 @@ endmodule`
 };
 
 window.jumpToSource = (fname, line) => window.StudioEditor.jumpToSource(fname, line);
+window.importFilesPrompt = (pane) => window.StudioEditor.importFilesPrompt(pane);

@@ -140,9 +140,11 @@
             <div class="editor-column" id="col-tb">
                 <div class="editor-header-bar">
                     <div class="file-tabs-container" id="tb-tabs-list"></div>
+                    <button class="btn-add-tab" onclick="importFilesPrompt('tb')" title="Import file(s) from Windows into Left (Testbench) pane">↑</button>
                     <button class="btn-add-tab" onclick="promptNewFile('tb')" title="Add Testbench / Helper File">+</button>
                 </div>
                 <div id="editor-tb" class="editor-body"></div>
+                <input type="file" id="import-tb-input" multiple accept=".sv,.v,.svh,.vh,.h,.txt" style="display:none" />
             </div>
 
             <div class="resizer-h" id="resizer-editors"></div>
@@ -150,9 +152,11 @@
             <div class="editor-column" id="col-rtl">
                 <div class="editor-header-bar">
                     <div class="file-tabs-container" id="rtl-tabs-list"></div>
+                    <button class="btn-add-tab" onclick="importFilesPrompt('rtl')" title="Import file(s) from Windows into Right (Design RTL) pane">↑</button>
                     <button class="btn-add-tab" onclick="promptNewFile('rtl')" title="Add Design / Header File">+</button>
                 </div>
                 <div id="editor-rtl" class="editor-body"></div>
+                <input type="file" id="import-rtl-input" multiple accept=".sv,.v,.svh,.vh,.h,.txt" style="display:none" />
             </div>
         </div>
 

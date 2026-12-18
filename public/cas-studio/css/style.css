@@ -256,6 +256,14 @@ header {
     flex: 1;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
+    position: relative;
+}
+.editor-column.drop-target-active {
+    outline: 2px dashed #ef232a;
+    outline-offset: -3px;
+    background-color: rgba(239, 35, 42, 0.06);
+}
     min-width: 200px;
     overflow: hidden;
     background-color: var(--bg-surface);

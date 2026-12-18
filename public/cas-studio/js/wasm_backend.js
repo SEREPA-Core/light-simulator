@@ -370,17 +370,22 @@ endmodule
 
         const filesToRun = [];
         const tbText = processedFiles[entryTb] || "";
-        if (processedFiles["design.sv"] !== undefined && entryTb !== "design.sv") {
-            if (!tbText.includes('`include "design.sv"') && !tbText.includes("`include 'design.sv'")) {
-                filesToRun.push(`${simDir}/design.sv`);
-            }
+        const allText = Object.values(processedFiles).join("\n");
+        for (const fname of Object.keys(processedFiles)) {
+            if (fname === entryTb) continue;
+            const lower = fname.toLowerCase();
+            if (lower.endsWith(".svh") || lower.endsWith(".vh") || lower.endsWith(".h")) continue;
+            if (!lower.endsWith(".sv") && !lower.endsWith(".v")) continue;
+            if (allText.includes(`\`include "${fname}"`) || allText.includes(`\`include '${fname}'`)) continue;
+            filesToRun.push(`${simDir}/${fname}`);
         }
         filesToRun.push(`${simDir}/${entryTb}`);
 
         const options = ["--studio", "--work-dir", `${simDir}/casdb-work`];
         options.push(req.enable_profiler ? "--profile" : "--no-profile");
         options.push(req.enable_debug ? "--debug" : "--quiet");
-        if (!req.enable_vcd && !hasHardcodedVcd) options.push("--no-vcd");
+        if (req.enable_vcd || hasHardcodedVcd) options.push("--vcd");
+        else options.push("--no-vcd");
         if (!req.enable_display) options.push("--no-display");
         if (!req.enable_monitor) options.push("--no-monitor");
         if (!req.enable_finish_msg) options.push("--no-finish-msg");

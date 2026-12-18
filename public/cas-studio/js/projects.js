@@ -28,6 +28,7 @@ window.StudioProjects = {
             }
             window.StudioEditor.projectFiles["testbench.sv"] = "";
             window.StudioEditor.projectFiles["design.sv"] = "";
+            window.StudioEditor.filePanes = {};
             window.StudioEditor.activeTbFile = "testbench.sv";
             window.StudioEditor.activeRtlFile = "design.sv";
             window.StudioEditor.tbEditor.setValue("");
@@ -123,6 +124,7 @@ window.StudioProjects = {
         for (const key in window.StudioEditor.projectFiles) {
             delete window.StudioEditor.projectFiles[key];
         }
+        window.StudioEditor.filePanes = {};
         Object.assign(window.StudioEditor.projectFiles, data.files);
 
         // 2. Load and apply project settings immediately
