@@ -551,7 +551,6 @@ int main(int argc, char* argv[]) {
             simulate_log << "[CAS] Elaboration completed. Starting simulation...\n" << std::flush;
         }
         engine.run(elab_debug_ptr);
-        engine.vcd_dumper.close();
         if (simulate_log.is_open()) {
             simulate_log << "[CAS] Simulation completed at time " << engine.get_sim_time() << ".\n" << std::flush;
         }

@@ -554,18 +554,27 @@ endmodule
         let vcdContent = null;
         let vcdFile = null;
         if (req.enable_vcd || hasHardcodedVcd) {
-            const candidates = [targetVcdName, "trace.vcd"];
-            try {
-                for (const ent of FS.readdir(simDir)) {
-                    if (ent.endsWith(".vcd") && !candidates.includes(ent)) candidates.push(ent);
-                }
-            } catch (_) {}
+            const candidates = [
+                `${simDir}/${targetVcdName}`,
+                `${simDir}/casdb-work/waves.vcd`,
+                `${simDir}/trace.vcd`
+            ];
+            for (const dir of [simDir, `${simDir}/casdb-work`]) {
+                try {
+                    for (const ent of FS.readdir(dir)) {
+                        if (ent.endsWith(".vcd")) {
+                            const full = `${dir}/${ent}`;
+                            if (!candidates.includes(full)) candidates.push(full);
+                        }
+                    }
+                } catch (_) {}
+            }
             for (const c of candidates) {
                 try {
-                    const txt = FS.readFile(`${simDir}/${c}`, { encoding: "utf8" });
-                    if (txt) {
+                    const txt = FS.readFile(c, { encoding: "utf8" });
+                    if (txt && txt.trim().length > 0) {
                         vcdContent = txt;
-                        vcdFile = c;
+                        vcdFile = c.endsWith("/waves.vcd") ? targetVcdName : c.split("/").pop();
                         break;
                     }
                 } catch (_) {}
