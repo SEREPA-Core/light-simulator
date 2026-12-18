@@ -23,17 +23,7 @@ window.StudioProjects = {
             document.getElementById('active-project-label').textContent = "[Unsaved Scratchpad]";
             if (window.WaveApp) window.WaveApp.clear();
 
-            for (const key in window.StudioEditor.projectFiles) {
-                delete window.StudioEditor.projectFiles[key];
-            }
-            window.StudioEditor.projectFiles["testbench.sv"] = "";
-            window.StudioEditor.projectFiles["design.sv"] = "";
-            window.StudioEditor.filePanes = {};
-            window.StudioEditor.activeTbFile = "testbench.sv";
-            window.StudioEditor.activeRtlFile = "design.sv";
-            window.StudioEditor.tbEditor.setValue("");
-            window.StudioEditor.rtlEditor.setValue("");
-            window.StudioEditor.renderTabs();
+            window.StudioEditor.resetScratchpad();
 
             this.applySettings(this.DEFAULT_SETTINGS);
             this.refreshWaveDropdown([]);
@@ -120,33 +110,15 @@ window.StudioProjects = {
         this.activeProject = data.project_name;
         document.getElementById('active-project-label').textContent = this.activeProject;
 
-        // 1. Reset and load project source files
-        for (const key in window.StudioEditor.projectFiles) {
-            delete window.StudioEditor.projectFiles[key];
-        }
-        window.StudioEditor.filePanes = {};
-        Object.assign(window.StudioEditor.projectFiles, data.files);
-
-        // 2. Load and apply project settings immediately
+        // 1. Reset and load project source files into unified VSCode-style tabs
         this.currentExtraArgs = data.extra_args || (data.settings && data.settings.extra_args) || [];
         this.applySettings(data.settings);
 
-        // 3. Restore active editor tabs
         const status = data.status || {};
-        const targetTb = (status.active_tb_file && data.files[status.active_tb_file]) 
-            ? status.active_tb_file 
+        const targetTb = (status.active_tb_file && data.files[status.active_tb_file])
+            ? status.active_tb_file
             : (data.files["testbench.sv"] ? "testbench.sv" : Object.keys(data.files)[0]);
-
-        const targetRtl = (status.active_rtl_file && data.files[status.active_rtl_file]) 
-            ? status.active_rtl_file 
-            : (data.files["design.sv"] ? "design.sv" : Object.keys(data.files)[0]);
-
-        window.StudioEditor.activeTbFile = targetTb;
-        window.StudioEditor.activeRtlFile = targetRtl;
-
-        window.StudioEditor.tbEditor.setValue(window.StudioEditor.projectFiles[targetTb] || "");
-        window.StudioEditor.rtlEditor.setValue(window.StudioEditor.projectFiles[targetRtl] || "");
-        window.StudioEditor.renderTabs();
+        window.StudioEditor.loadProjectFiles(data.files, targetTb);
 
         // 4. Populate waves dropdown and load selected trace
         this.refreshWaveDropdown(data.waves);
@@ -169,15 +141,17 @@ window.StudioProjects = {
             if (!name) return;
         }
 
-        window.StudioEditor.projectFiles[window.StudioEditor.activeTbFile] = window.StudioEditor.tbEditor.getValue();
-        window.StudioEditor.projectFiles[window.StudioEditor.activeRtlFile] = window.StudioEditor.rtlEditor.getValue();
+        window.StudioEditor.syncAllEditors();
 
         const currentSettings = this.getCurrentSettings();
         const currentStatus = {
-            active_tb_file: window.StudioEditor.activeTbFile,
+            active_tb_file: window.StudioEditor.getActiveEntryFile(),
             active_rtl_file: window.StudioEditor.activeRtlFile,
             selected_wave: document.getElementById('wave-select') ? document.getElementById('wave-select').value : ""
         };
+
+        const activeVcd = (window.WaveApp && window.WaveApp.rawVcdContent) ? window.WaveApp.rawVcdContent : null;
+        const activeVcdName = (window.WaveApp && window.WaveApp.rawVcdFilename) ? window.WaveApp.rawVcdFilename : null;
 
         const res = await fetch('/api/projects/save', {
             method: 'POST',
@@ -186,7 +160,9 @@ window.StudioProjects = {
                 project_name: name,
                 files: window.StudioEditor.projectFiles,
                 settings: currentSettings,
-                status: currentStatus
+                status: currentStatus,
+                vcd_filename: activeVcdName,
+                vcd_content: activeVcd
             })
         });
 
@@ -194,7 +170,8 @@ window.StudioProjects = {
         if (data.status === "success") {
             this.activeProject = data.project_name;
             document.getElementById('active-project-label').textContent = this.activeProject;
-            window.StudioConsole.render(`[CAS] Project '${this.activeProject}' saved cleanly with all files & settings.\n`);
+            if (data.waves) this.refreshWaveDropdown(data.waves);
+            window.StudioConsole.render(`[CLS] Project '${this.activeProject}' & VCD traces saved to browser cache (IndexedDB).\n`);
         } else {
             alert("Error saving project: " + (data.detail || "Unknown error"));
         }

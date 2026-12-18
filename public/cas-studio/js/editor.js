@@ -1,6 +1,4 @@
 window.StudioEditor = {
-    tbEditor: null,
-    rtlEditor: null,
     projectFiles: {
         "testbench.sv": `module tb_counter;
     logic clk;
@@ -34,14 +32,57 @@ always_ff @(posedge clk or negedge rst_n) begin
 end
 endmodule`
     },
-    activeTbFile: "testbench.sv",
-    activeRtlFile: "design.sv",
-    filePanes: {},
-    tbDecorations: [],
-    rtlDecorations: [],
+
+    layout: {
+        type: 'pane',
+        id: 'pane-1',
+        tabs: ['testbench.sv', 'design.sv'],
+        activeTab: 'testbench.sv',
+        flex: 1
+    },
+    nextPaneId: 2,
+    focusedPaneId: 'pane-1',
+    pendingImportPaneId: 'pane-1',
+    editors: {},        // paneId -> monaco editor instance
+    decorations: {},    // paneId -> decoration ids
+    dragState: null,    // { type: 'tab', fname, sourcePaneId }
+    monacoReady: false,
+
+    get activeTbFile() {
+        return this.getActiveEntryFile();
+    },
+    set activeTbFile(v) {
+        if (v && this.projectFiles[v] !== undefined) {
+            this.openFileInPane(v, this.focusedPaneId);
+        }
+    },
+    get activeRtlFile() {
+        const p = this.findPane(this.layout, this.focusedPaneId);
+        return (p && p.activeTab) || Object.keys(this.projectFiles)[0] || 'design.sv';
+    },
+
+    getActiveEntryFile() {
+        const focused = this.findPane(this.layout, this.focusedPaneId);
+        if (focused && focused.activeTab && (focused.activeTab.startsWith('tb_') || focused.activeTab.startsWith('testbench'))) {
+            return focused.activeTab;
+        }
+        if (this.projectFiles['testbench.sv'] !== undefined) return 'testbench.sv';
+        for (const k of Object.keys(this.projectFiles)) {
+            if (k.startsWith('tb_') || k.startsWith('testbench')) return k;
+        }
+        return (focused && focused.activeTab) || Object.keys(this.projectFiles)[0] || 'testbench.sv';
+    },
 
     init() {
-        require.config({ paths: { 'vs': 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs' }});
+        const fileInp = document.getElementById('import-files-input');
+        if (fileInp) {
+            fileInp.addEventListener('change', async (e) => {
+                await this.importFileList(e.target.files, this.pendingImportPaneId || this.focusedPaneId, 'center');
+                fileInp.value = '';
+            });
+        }
+
+        require.config({ paths: { 'vs': 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs' } });
         require(['vs/editor/editor.main'], () => {
             monaco.editor.defineTheme('cas-dark', {
                 base: 'vs-dark',
@@ -60,244 +101,543 @@ endmodule`
                 }
             });
 
-            this.tbEditor = monaco.editor.create(document.getElementById('editor-tb'), {
-                value: this.projectFiles[this.activeTbFile],
-                language: 'systemverilog',
-                theme: 'cas-dark',
-                fontSize: 13,
-                fontFamily: 'JetBrains Mono',
-                automaticLayout: true,
-                minimap: { enabled: false }
-            });
-
-            this.rtlEditor = monaco.editor.create(document.getElementById('editor-rtl'), {
-                value: this.projectFiles[this.activeRtlFile],
-                language: 'systemverilog',
-                theme: 'cas-dark',
-                fontSize: 13,
-                fontFamily: 'JetBrains Mono',
-                automaticLayout: true,
-                minimap: { enabled: false }
-            });
-
-            this.tbEditor.onDidChangeModelContent(() => {
-                this.projectFiles[this.activeTbFile] = this.tbEditor.getValue();
-            });
-
-            this.rtlEditor.onDidChangeModelContent(() => {
-                this.projectFiles[this.activeRtlFile] = this.rtlEditor.getValue();
-            });
-
-            this.initFileDropAndImport();
-            this.renderTabs();
+            this.monacoReady = true;
+            this.renderLayout();
         });
     },
 
-    getFilePane(fname) {
-        if (this.filePanes[fname]) return this.filePanes[fname];
-        return (fname.startsWith("tb_") || fname.startsWith("testbench")) ? 'tb' : 'rtl';
+    syncAllEditors() {
+        for (const paneId of Object.keys(this.editors)) {
+            const pane = this.findPane(this.layout, paneId);
+            const ed = this.editors[paneId];
+            if (pane && pane.activeTab && ed) {
+                this.projectFiles[pane.activeTab] = ed.getValue();
+            }
+        }
     },
 
-    async importFileList(fileList, pane) {
+    findPane(node, paneId) {
+        if (!node) return null;
+        if (node.type === 'pane') return node.id === paneId ? node : null;
+        for (const child of node.children) {
+            const found = this.findPane(child, paneId);
+            if (found) return found;
+        }
+        return null;
+    },
+
+    findFirstPane(node) {
+        if (!node) return null;
+        if (node.type === 'pane') return node;
+        for (const child of node.children) {
+            const found = this.findFirstPane(child);
+            if (found) return found;
+        }
+        return null;
+    },
+
+    collectAllPanes(node, out = []) {
+        if (!node) return out;
+        if (node.type === 'pane') out.push(node);
+        else node.children.forEach(c => this.collectAllPanes(c, out));
+        return out;
+    },
+
+    disposeAllEditors() {
+        for (const id of Object.keys(this.editors)) {
+            try { this.editors[id].dispose(); } catch (_) {}
+        }
+        this.editors = {};
+        this.decorations = {};
+    },
+
+    renderLayout() {
+        const wrapper = document.getElementById('editors-wrapper');
+        if (!wrapper) return;
+
+        this.syncAllEditors();
+        this.disposeAllEditors();
+        wrapper.innerHTML = '';
+
+        if (!this.findPane(this.layout, this.focusedPaneId)) {
+            const first = this.findFirstPane(this.layout);
+            this.focusedPaneId = first ? first.id : null;
+        }
+
+        const domNode = this.buildNodeDOM(this.layout);
+        if (domNode) wrapper.appendChild(domNode);
+        this.relayout();
+    },
+
+    buildNodeDOM(node) {
+        if (!node) return null;
+        if (node.type === 'split') {
+            const container = document.createElement('div');
+            container.className = `editor-split-container ${node.dir}`;
+            container.style.flex = String(node.flex || 1);
+
+            const elA = this.buildNodeDOM(node.children[0]);
+            const divider = document.createElement('div');
+            divider.className = `split-divider ${node.dir}`;
+            const elB = this.buildNodeDOM(node.children[1]);
+
+            this.attachSplitDivider(divider, container, node.dir, elA, elB, node.children[0], node.children[1]);
+
+            container.appendChild(elA);
+            container.appendChild(divider);
+            container.appendChild(elB);
+            return container;
+        }
+
+        // Pane node
+        const col = document.createElement('div');
+        col.className = 'editor-column' + (node.id === this.focusedPaneId ? ' focused-pane' : '');
+        col.dataset.paneId = node.id;
+        col.style.flex = String(node.flex || 1);
+
+        const headerBar = document.createElement('div');
+        headerBar.className = 'editor-header-bar';
+
+        const tabsList = document.createElement('div');
+        tabsList.className = 'file-tabs-container';
+
+        node.tabs.forEach((fname) => {
+            if (this.projectFiles[fname] === undefined) return;
+            const tab = document.createElement('div');
+            tab.className = 'editor-tab' + (fname === node.activeTab ? ' active' : '');
+            tab.draggable = true;
+
+            tab.addEventListener('dragstart', (e) => {
+                this.dragState = { type: 'tab', fname, sourcePaneId: node.id };
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', fname);
+            });
+            tab.addEventListener('dragend', () => {
+                this.dragState = null;
+                this.clearAllDropPreviews();
+            });
+
+            const titleSpan = document.createElement('span');
+            titleSpan.textContent = fname;
+            titleSpan.onclick = () => this.switchTabInPane(node.id, fname);
+            tab.appendChild(titleSpan);
+
+            const closeBtn = document.createElement('span');
+            closeBtn.className = 'tab-close-btn';
+            closeBtn.textContent = '×';
+            closeBtn.title = 'Close tab';
+            closeBtn.onclick = (e) => {
+                e.stopPropagation();
+                this.closeTabInPane(node.id, fname);
+            };
+            tab.appendChild(closeBtn);
+
+            tabsList.appendChild(tab);
+        });
+
+        const actionsWrap = document.createElement('div');
+        actionsWrap.style.display = 'flex';
+        actionsWrap.style.alignItems = 'center';
+        actionsWrap.style.flexShrink = '0';
+
+        const addBtn = document.createElement('button');
+        addBtn.className = 'btn-add-tab';
+        addBtn.textContent = '+';
+        addBtn.title = 'New file in this pane';
+        addBtn.onclick = () => this.promptNewFile(node.id);
+
+        actionsWrap.appendChild(addBtn);
+
+        headerBar.appendChild(tabsList);
+        headerBar.appendChild(actionsWrap);
+
+        const body = document.createElement('div');
+        body.className = 'editor-body';
+
+        const overlay = document.createElement('div');
+        overlay.className = 'editor-drop-overlay';
+        const preview = document.createElement('div');
+        preview.className = 'editor-drop-zone-preview';
+        overlay.appendChild(preview);
+
+        col.appendChild(headerBar);
+        col.appendChild(body);
+        col.appendChild(overlay);
+
+        this.attachPaneDragDrop(col, headerBar, overlay, preview, node.id);
+
+        if (node.tabs.length === 0 || !node.activeTab || this.projectFiles[node.activeTab] === undefined) {
+            body.innerHTML = `
+                <div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--text-muted);text-align:center;padding:24px;pointer-events:none;">
+                    <div style="font-size:14px;font-weight:600;color:var(--text-main);">Empty Workspace</div>
+                    <div style="font-size:12px;max-width:360px;line-height:1.5;">Drag &amp; drop <code style="color:#fca5a5;">.sv</code> / <code style="color:#fca5a5;">.v</code> files from Windows anywhere here, or click <strong style="color:var(--text-main);">+ New File</strong> to start coding.</div>
+                </div>
+            `;
+        } else if (this.monacoReady) {
+            const initialVal = (node.activeTab && this.projectFiles[node.activeTab] !== undefined)
+                ? this.projectFiles[node.activeTab]
+                : '';
+            const ed = monaco.editor.create(body, {
+                value: initialVal,
+                language: 'systemverilog',
+                theme: 'cas-dark',
+                automaticLayout: true,
+                wordWrap: 'on',
+                wrappingIndent: 'indent',
+                minimap: { enabled: false },
+                scrollBeyondLastLine: false,
+                fontSize: 13,
+                fontFamily: "'JetBrains Mono', monospace",
+                padding: { top: 8, bottom: 8 }
+            });
+            ed.onDidFocusEditorWidget(() => {
+                if (this.focusedPaneId !== node.id) {
+                    this.focusedPaneId = node.id;
+                    document.querySelectorAll('.editor-column').forEach(el => {
+                        el.classList.toggle('focused-pane', el.dataset.paneId === node.id);
+                    });
+                }
+            });
+            ed.onDidChangeModelContent(() => {
+                if (node.activeTab) {
+                    this.projectFiles[node.activeTab] = ed.getValue();
+                }
+            });
+            this.editors[node.id] = ed;
+        }
+
+        return col;
+    },
+
+    attachSplitDivider(divider, container, dir, elA, elB, nodeA, nodeB) {
+        let dragging = false;
+        divider.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            dragging = true;
+        });
+        const onMove = (e) => {
+            if (!dragging) return;
+            const rect = container.getBoundingClientRect();
+            if (dir === 'row' && rect.width > 0) {
+                const pct = Math.min(82, Math.max(18, ((e.clientX - rect.left) / rect.width) * 100));
+                elA.style.flex = `0 0 ${pct}%`;
+                elB.style.flex = `1 1 0%`;
+                nodeA.flex = pct;
+                nodeB.flex = 100 - pct;
+            } else if (dir === 'col' && rect.height > 0) {
+                const pct = Math.min(82, Math.max(18, ((e.clientY - rect.top) / rect.height) * 100));
+                elA.style.flex = `0 0 ${pct}%`;
+                elB.style.flex = `1 1 0%`;
+                nodeA.flex = pct;
+                nodeB.flex = 100 - pct;
+            }
+            this.relayout();
+        };
+        const onUp = () => {
+            if (dragging) {
+                dragging = false;
+                this.relayout();
+            }
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    },
+
+    computeDropZone(col, clientX, clientY, headerBar) {
+        const hRect = headerBar.getBoundingClientRect();
+        if (clientY <= hRect.bottom + 8) return 'center';
+        const rect = col.getBoundingClientRect();
+        const relX = (clientX - rect.left) / Math.max(1, rect.width);
+        const relY = (clientY - hRect.bottom) / Math.max(1, rect.bottom - hRect.bottom);
+        if (relX < 0.25) return 'left';
+        if (relX > 0.75) return 'right';
+        if (relY < 0.25) return 'top';
+        if (relY > 0.75) return 'bottom';
+        return 'center';
+    },
+
+    showDropPreview(overlay, preview, zone) {
+        overlay.classList.add('active');
+        if (zone === 'left') {
+            preview.style.cssText = 'left:4px;top:4px;bottom:4px;width:48%;right:auto;';
+        } else if (zone === 'right') {
+            preview.style.cssText = 'right:4px;top:4px;bottom:4px;width:48%;left:auto;';
+        } else if (zone === 'top') {
+            preview.style.cssText = 'left:4px;right:4px;top:4px;height:48%;bottom:auto;';
+        } else if (zone === 'bottom') {
+            preview.style.cssText = 'left:4px;right:4px;bottom:4px;height:48%;top:auto;';
+        } else {
+            preview.style.cssText = 'left:4px;right:4px;top:4px;bottom:4px;';
+        }
+    },
+
+    clearAllDropPreviews() {
+        document.querySelectorAll('.editor-drop-overlay').forEach(el => el.classList.remove('active'));
+    },
+
+    attachPaneDragDrop(col, headerBar, overlay, preview, paneId) {
+        const isSupportedDrag = (e) => {
+            if (this.dragState && this.dragState.type === 'tab') return true;
+            return e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+        };
+
+        col.addEventListener('dragover', (e) => {
+            if (!isSupportedDrag(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const zone = this.computeDropZone(col, e.clientX, e.clientY, headerBar);
+            this.showDropPreview(overlay, preview, zone);
+        });
+
+        col.addEventListener('dragleave', (e) => {
+            if (!col.contains(e.relatedTarget)) {
+                overlay.classList.remove('active');
+            }
+        });
+
+        col.addEventListener('drop', async (e) => {
+            if (!isSupportedDrag(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const zone = this.computeDropZone(col, e.clientX, e.clientY, headerBar);
+            this.clearAllDropPreviews();
+
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                await this.importFileList(e.dataTransfer.files, paneId, zone);
+                return;
+            }
+
+            if (this.dragState && this.dragState.type === 'tab') {
+                const { fname, sourcePaneId } = this.dragState;
+                this.dragState = null;
+                this.moveOrSplitTab(fname, sourcePaneId, paneId, zone);
+            }
+        });
+    },
+
+    switchTabInPane(paneId, fname) {
+        const pane = this.findPane(this.layout, paneId);
+        if (!pane || this.projectFiles[fname] === undefined) return;
+        this.focusedPaneId = paneId;
+        if (pane.activeTab === fname) {
+            this.renderLayout();
+            return;
+        }
+        this.syncAllEditors();
+        pane.activeTab = fname;
+        if (!pane.tabs.includes(fname)) pane.tabs.push(fname);
+        this.renderLayout();
+    },
+
+    closeTabInPane(paneId, fname) {
+        const pane = this.findPane(this.layout, paneId);
+        if (!pane) return;
+        this.syncAllEditors();
+
+        const allPanes = this.collectAllPanes(this.layout);
+        const appearsElsewhere = allPanes.some(p => p.id !== paneId && p.tabs.includes(fname));
+
+        if (!appearsElsewhere) {
+            delete this.projectFiles[fname];
+        }
+
+        pane.tabs = pane.tabs.filter(t => t !== fname);
+        if (pane.tabs.length === 0) {
+            if (allPanes.length > 1) {
+                this.layout = this.removePaneNode(this.layout, paneId) || this.layout;
+            } else {
+                pane.activeTab = null;
+            }
+        }
+        if (pane.tabs.length > 0 && !pane.tabs.includes(pane.activeTab)) {
+            pane.activeTab = pane.tabs[0];
+        }
+        this.renderLayout();
+    },
+
+    removePaneNode(node, paneId) {
+        if (!node) return null;
+        if (node.type === 'pane') return node.id === paneId ? null : node;
+        const left = this.removePaneNode(node.children[0], paneId);
+        const right = this.removePaneNode(node.children[1], paneId);
+        if (!left) return right;
+        if (!right) return left;
+        node.children = [left, right];
+        return node;
+    },
+
+    splitPane(node, targetPaneId, zone, newPane) {
+        if (node.type === 'pane') {
+            if (node.id !== targetPaneId) return node;
+            const dir = (zone === 'left' || zone === 'right') ? 'row' : 'col';
+            const first = (zone === 'left' || zone === 'top') ? newPane : node;
+            const second = (zone === 'left' || zone === 'top') ? node : newPane;
+            node.flex = 1;
+            newPane.flex = 1;
+            return { type: 'split', dir, children: [first, second], flex: 1 };
+        }
+        node.children = [
+            this.splitPane(node.children[0], targetPaneId, zone, newPane),
+            this.splitPane(node.children[1], targetPaneId, zone, newPane)
+        ];
+        return node;
+    },
+
+    moveOrSplitTab(fname, sourcePaneId, targetPaneId, zone) {
+        const srcPane = this.findPane(this.layout, sourcePaneId);
+        const dstPane = this.findPane(this.layout, targetPaneId);
+        if (!srcPane || !dstPane) return;
+        if (sourcePaneId === targetPaneId && zone === 'center') return;
+        if (sourcePaneId === targetPaneId && srcPane.tabs.length <= 1) return;
+
+        this.syncAllEditors();
+
+        // Remove from source pane
+        srcPane.tabs = srcPane.tabs.filter(t => t !== fname);
+        if (srcPane.activeTab === fname) {
+            srcPane.activeTab = srcPane.tabs[0] || null;
+        }
+
+        if (zone === 'center') {
+            if (!dstPane.tabs.includes(fname)) dstPane.tabs.push(fname);
+            dstPane.activeTab = fname;
+            this.focusedPaneId = dstPane.id;
+        } else {
+            const newId = 'pane-' + (this.nextPaneId++);
+            const newPane = { type: 'pane', id: newId, tabs: [fname], activeTab: fname, flex: 1 };
+            this.layout = this.splitPane(this.layout, targetPaneId, zone, newPane);
+            this.focusedPaneId = newId;
+        }
+
+        if (srcPane.tabs.length === 0) {
+            this.layout = this.removePaneNode(this.layout, srcPane.id) || this.layout;
+        }
+
+        this.renderLayout();
+    },
+
+    openFileInPane(fname, targetPaneId, zone = 'center') {
+        if (this.projectFiles[fname] === undefined) return;
+        this.syncAllEditors();
+        const pane = this.findPane(this.layout, targetPaneId) || this.findFirstPane(this.layout);
+        if (!pane) return;
+
+        if (zone === 'center') {
+            if (!pane.tabs.includes(fname)) pane.tabs.push(fname);
+            pane.activeTab = fname;
+            this.focusedPaneId = pane.id;
+        } else {
+            const newId = 'pane-' + (this.nextPaneId++);
+            const newPane = { type: 'pane', id: newId, tabs: [fname], activeTab: fname, flex: 1 };
+            this.layout = this.splitPane(this.layout, pane.id, zone, newPane);
+            this.focusedPaneId = newId;
+        }
+        this.renderLayout();
+    },
+
+    async importFileList(fileList, targetPaneId, zone = 'center') {
         if (!fileList || fileList.length === 0) return;
-        let firstImported = null;
+        this.syncAllEditors();
+        let first = null;
         for (const file of Array.from(fileList)) {
             const fname = file.name.replace(/^.*[\\\/]/, '').trim();
             if (!fname) continue;
             const text = await file.text();
             this.projectFiles[fname] = text;
-            this.filePanes[fname] = pane;
-            if (!firstImported) firstImported = fname;
-        }
-        if (firstImported) {
-            if (pane === 'tb') {
-                if (this.activeTbFile && this.tbEditor) {
-                    this.projectFiles[this.activeTbFile] = this.tbEditor.getValue();
-                }
-                this.activeTbFile = firstImported;
-                if (this.tbEditor) this.tbEditor.setValue(this.projectFiles[firstImported]);
-            } else {
-                if (this.activeRtlFile && this.rtlEditor) {
-                    this.projectFiles[this.activeRtlFile] = this.rtlEditor.getValue();
-                }
-                this.activeRtlFile = firstImported;
-                if (this.rtlEditor) this.rtlEditor.setValue(this.projectFiles[firstImported]);
+            if (!first) first = fname;
+            else {
+                const p = this.findPane(this.layout, targetPaneId) || this.findFirstPane(this.layout);
+                if (p && !p.tabs.includes(fname)) p.tabs.push(fname);
             }
-            this.renderTabs();
+        }
+        if (first) {
+            this.openFileInPane(first, targetPaneId || this.focusedPaneId, zone);
         }
     },
 
-    initFileDropAndImport() {
-        const bindPane = (colId, inputId, pane) => {
-            const col = document.getElementById(colId);
-            const inp = document.getElementById(inputId);
-            if (inp) {
-                inp.addEventListener('change', async (e) => {
-                    await this.importFileList(e.target.files, pane);
-                    inp.value = '';
-                });
-            }
-            if (col) {
-                col.addEventListener('dragover', (e) => {
-                    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        col.classList.add('drop-target-active');
-                    }
-                });
-                col.addEventListener('dragleave', (e) => {
-                    if (!col.contains(e.relatedTarget)) {
-                        col.classList.remove('drop-target-active');
-                    }
-                });
-                col.addEventListener('drop', async (e) => {
-                    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        col.classList.remove('drop-target-active');
-                        await this.importFileList(e.dataTransfer.files, pane);
-                    }
-                });
-            }
-        };
-        bindPane('col-tb', 'import-tb-input', 'tb');
-        bindPane('col-rtl', 'import-rtl-input', 'rtl');
-    },
-
-    renderTabs() {
-        const tbContainer = document.getElementById('tb-tabs-list');
-        const rtlContainer = document.getElementById('rtl-tabs-list');
-        tbContainer.innerHTML = '';
-        rtlContainer.innerHTML = '';
-
-        for (const fname in this.projectFiles) {
-            const isTbActive = (fname === this.activeTbFile);
-            const isRtlActive = (fname === this.activeRtlFile);
-
-            const pane = this.getFilePane(fname);
-            const isTbFile = (pane === 'tb');
-            const targetContainer = isTbFile ? tbContainer : rtlContainer;
-            const isActive = isTbFile ? isTbActive : isRtlActive;
-
-            const tab = document.createElement('div');
-            tab.className = 'editor-tab' + (isActive ? ' active' : '');
-            
-            const titleSpan = document.createElement('span');
-            titleSpan.textContent = fname;
-            titleSpan.onclick = () => this.switchTab(fname, isTbFile ? 'tb' : 'rtl');
-            tab.appendChild(titleSpan);
-
-            if (fname !== "testbench.sv" && fname !== "design.sv") {
-                const closeBtn = document.createElement('span');
-                closeBtn.className = 'tab-close-btn';
-                closeBtn.textContent = '×';
-                closeBtn.title = "Delete file";
-                closeBtn.onclick = (e) => {
-                    e.stopPropagation();
-                    this.deleteFile(fname, isTbFile ? 'tb' : 'rtl');
-                };
-                tab.appendChild(closeBtn);
-            }
-
-            targetContainer.appendChild(tab);
-        }
-    },
-
-    switchTab(fname, pane) {
-        if (pane === 'tb') {
-            this.projectFiles[this.activeTbFile] = this.tbEditor.getValue();
-            this.activeTbFile = fname;
-            this.tbEditor.setValue(this.projectFiles[fname]);
-        } else {
-            this.projectFiles[this.activeRtlFile] = this.rtlEditor.getValue();
-            this.activeRtlFile = fname;
-            this.rtlEditor.setValue(this.projectFiles[fname]);
-        }
-        this.renderTabs();
-    },
-
-    promptNewFile(pane) {
-        const defaultName = (pane === 'tb') ? "tb_helper.sv" : "module.sv";
-        const fname = prompt(`Enter new ${pane === 'tb' ? 'testbench' : 'design'} file name:`, defaultName);
+    promptNewFile(paneId) {
+        const fname = prompt('Enter new file name (e.g. design.sv, tb_unit.sv, defs.svh):', 'module.sv');
         if (!fname || !fname.trim()) return;
-
         const cleanName = fname.trim();
-        if (this.projectFiles[cleanName]) {
-            alert(`File '${cleanName}' already exists!`);
+        if (this.projectFiles[cleanName] !== undefined) {
+            this.openFileInPane(cleanName, paneId || this.focusedPaneId, 'center');
             return;
         }
-
-        this.filePanes[cleanName] = pane;
         this.projectFiles[cleanName] = `// ${cleanName}\n`;
-        if (pane === 'tb') this.switchTab(cleanName, 'tb');
-        else this.switchTab(cleanName, 'rtl');
+        this.openFileInPane(cleanName, paneId || this.focusedPaneId, 'center');
     },
 
-    importFilesPrompt(pane) {
-        const inp = document.getElementById(pane === 'tb' ? 'import-tb-input' : 'import-rtl-input');
+    importFilesPrompt(paneId) {
+        this.pendingImportPaneId = paneId || this.focusedPaneId;
+        const inp = document.getElementById('import-files-input');
         if (inp) inp.click();
     },
 
-    deleteFile(fname, pane) {
-        if (!confirm(`Delete file '${fname}'?`)) return;
+    loadProjectFiles(files, activeFile) {
+        this.disposeAllEditors();
+        for (const k of Object.keys(this.projectFiles)) delete this.projectFiles[k];
+        Object.assign(this.projectFiles, files || {});
+        const tabNames = Object.keys(this.projectFiles);
+        const active = (activeFile && this.projectFiles[activeFile] !== undefined)
+            ? activeFile
+            : (tabNames[0] || null);
+        this.layout = {
+            type: 'pane',
+            id: 'pane-1',
+            tabs: tabNames,
+            activeTab: active,
+            flex: 1
+        };
+        this.nextPaneId = 2;
+        this.focusedPaneId = 'pane-1';
+        this.renderLayout();
+    },
 
-        delete this.projectFiles[fname];
-        if (pane === 'tb') {
-            if (this.activeTbFile === fname) this.activeTbFile = "testbench.sv";
-            this.tbEditor.setValue(this.projectFiles[this.activeTbFile]);
-        } else {
-            if (this.activeRtlFile === fname) this.activeRtlFile = "design.sv";
-            this.rtlEditor.setValue(this.projectFiles[this.activeRtlFile]);
-        }
-        this.renderTabs();
+    resetScratchpad() {
+        this.loadProjectFiles({}, null);
     },
 
     jumpToSource(filename, lineNumber) {
         lineNumber = parseInt(lineNumber, 10);
         if (!filename || isNaN(lineNumber)) return;
-
         filename = filename.replace(/^.*[\\\/]/, '').trim();
 
-        const isTbFile = filename.startsWith("tb_") || filename.startsWith("testbench");
-        const targetEditor = isTbFile ? this.tbEditor : this.rtlEditor;
-        const currentActiveFile = isTbFile ? this.activeTbFile : this.activeRtlFile;
-
-        if (this.projectFiles[filename] && currentActiveFile !== filename) {
-            this.switchTab(filename, isTbFile ? 'tb' : 'rtl');
+        const panes = this.collectAllPanes(this.layout);
+        let targetPane = panes.find(p => p.activeTab === filename) || panes.find(p => p.tabs.includes(filename));
+        if (!targetPane && this.projectFiles[filename] !== undefined) {
+            this.openFileInPane(filename, this.focusedPaneId, 'center');
+            targetPane = this.findPane(this.layout, this.focusedPaneId);
+        } else if (targetPane && targetPane.activeTab !== filename) {
+            this.switchTabInPane(targetPane.id, filename);
         }
+        if (!targetPane) return;
 
-        targetEditor.revealLineInCenter(lineNumber);
-        targetEditor.setPosition({ lineNumber: lineNumber, column: 1 });
-        targetEditor.focus();
+        const ed = this.editors[targetPane.id];
+        if (!ed) return;
+        ed.revealLineInCenter(lineNumber);
+        ed.setPosition({ lineNumber, column: 1 });
+        ed.focus();
 
-        const newDecoration = [{
+        const deco = [{
             range: new monaco.Range(lineNumber, 1, lineNumber, 1),
-            options: {
-                isWholeLine: true,
-                className: 'cas-highlight-line'
-            }
+            options: { isWholeLine: true, className: 'cas-highlight-line' }
         }];
-
-        if (isTbFile) {
-            this.tbDecorations = this.tbEditor.deltaDecorations(this.tbDecorations, newDecoration);
-            setTimeout(() => {
-                this.tbDecorations = this.tbEditor.deltaDecorations(this.tbDecorations, []);
-            }, 3000);
-        } else {
-            this.rtlDecorations = this.rtlEditor.deltaDecorations(this.rtlDecorations, newDecoration);
-            setTimeout(() => {
-                this.rtlDecorations = this.rtlEditor.deltaDecorations(this.rtlDecorations, []);
-            }, 3000);
-        }
+        this.decorations[targetPane.id] = ed.deltaDecorations(this.decorations[targetPane.id] || [], deco);
+        setTimeout(() => {
+            if (this.editors[targetPane.id]) {
+                this.decorations[targetPane.id] = this.editors[targetPane.id].deltaDecorations(this.decorations[targetPane.id] || [], []);
+            }
+        }, 3000);
     },
 
     relayout() {
         setTimeout(() => {
-            if (this.tbEditor) this.tbEditor.layout();
-            if (this.rtlEditor) this.rtlEditor.layout();
-        }, 50);
+            for (const ed of Object.values(this.editors)) {
+                if (ed && typeof ed.layout === 'function') ed.layout();
+            }
+        }, 40);
     }
 };
 
 window.jumpToSource = (fname, line) => window.StudioEditor.jumpToSource(fname, line);
-window.importFilesPrompt = (pane) => window.StudioEditor.importFilesPrompt(pane);
+window.importFilesPrompt = (paneId) => window.StudioEditor.importFilesPrompt(paneId);

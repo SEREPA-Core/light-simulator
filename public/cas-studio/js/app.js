@@ -114,8 +114,8 @@ window.StudioApp = {
 
         document.getElementById('lbl-timescale').textContent = timescale;
 
-        window.StudioEditor.projectFiles[window.StudioEditor.activeTbFile] = window.StudioEditor.tbEditor.getValue();
-        window.StudioEditor.projectFiles[window.StudioEditor.activeRtlFile] = window.StudioEditor.rtlEditor.getValue();
+        window.StudioEditor.syncAllEditors();
+        const entryTb = window.StudioEditor.getActiveEntryFile();
 
         btnRun.disabled = true;
         bulb.className = "status-indicator busy";
@@ -128,7 +128,7 @@ window.StudioApp = {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     files: window.StudioEditor.projectFiles,
-                    entry_tb: window.StudioEditor.activeTbFile,
+                    entry_tb: entryTb,
                     top_module: topModule,
                     project_name: window.StudioProjects.activeProject,
                     extra_args: window.StudioProjects.currentExtraArgs || [],
@@ -246,22 +246,17 @@ window.StudioApp = {
         const editorsWrapper = document.getElementById('editors-wrapper');
         const workspace = document.getElementById('workspace');
         let isDraggingV = false;
-        resizerMain.addEventListener('mousedown', () => isDraggingV = true);
-
-        const resizerH = document.getElementById('resizer-editors');
-        const colTb = document.getElementById('col-tb');
-        let isDraggingH = false;
-        resizerH.addEventListener('mousedown', () => isDraggingH = true);
+        if (resizerMain) resizerMain.addEventListener('mousedown', () => isDraggingV = true);
 
         const leftResizer = document.getElementById('left-resizer');
         const leftSidebar = document.getElementById('options-sidebar');
         let isDraggingLeft = false;
-        leftResizer.addEventListener('mousedown', () => isDraggingLeft = true);
+        if (leftResizer) leftResizer.addEventListener('mousedown', () => isDraggingLeft = true);
 
         const rightResizer = document.getElementById('right-resizer');
         const rightSidebar = document.getElementById('inspector-sidebar');
         let isDraggingRight = false;
-        rightResizer.addEventListener('mousedown', () => isDraggingRight = true);
+        if (rightResizer) rightResizer.addEventListener('mousedown', () => isDraggingRight = true);
 
         window.addEventListener('mousemove', (e) => {
             if (isDraggingV) {
@@ -269,15 +264,6 @@ window.StudioApp = {
                 const topH = ((e.clientY - workspace.offsetTop) / h) * 100;
                 if (topH > 20 && topH < 85) {
                     editorsWrapper.style.height = topH + '%';
-                    window.StudioEditor.relayout();
-                }
-            }
-            if (isDraggingH) {
-                const w = editorsWrapper.offsetWidth;
-                const leftW = ((e.clientX - editorsWrapper.offsetLeft) / w) * 100;
-                if (leftW > 20 && leftW < 80) {
-                    colTb.style.flex = "none";
-                    colTb.style.width = leftW + '%';
                     window.StudioEditor.relayout();
                 }
             }
@@ -298,11 +284,10 @@ window.StudioApp = {
         });
 
         window.addEventListener('mouseup', () => {
-            if (isDraggingV || isDraggingH || isDraggingLeft || isDraggingRight) {
+            if (isDraggingV || isDraggingLeft || isDraggingRight) {
                 window.StudioEditor.relayout();
             }
             isDraggingV = false;
-            isDraggingH = false;
             isDraggingLeft = false;
             isDraggingRight = false;
         });

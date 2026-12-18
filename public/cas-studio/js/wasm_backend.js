@@ -1,9 +1,96 @@
 (function () {
     const STORAGE_KEY = "cas_studio_wasm_projects_v1";
+    const IDB_NAME = "cls_studio_cache_v1";
+    const IDB_STORE = "projects";
     const ORIGINAL_FETCH = window.fetch.bind(window);
 
     let casJsPromise = null;
     let cachedWasmBinary = null;
+    let idbPromise = null;
+
+    function openCacheDb() {
+        if (idbPromise) return idbPromise;
+        idbPromise = new Promise((resolve) => {
+            if (!window.indexedDB) { resolve(null); return; }
+            try {
+                if (navigator.storage && navigator.storage.persist) {
+                    navigator.storage.persist().catch(() => {});
+                }
+                const req = indexedDB.open(IDB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains(IDB_STORE)) {
+                        db.createObjectStore(IDB_STORE, { keyPath: "project_name" });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            } catch (_) {
+                resolve(null);
+            }
+        });
+        return idbPromise;
+    }
+
+    async function loadStoreAsync() {
+        const db = await openCacheDb();
+        if (db) {
+            const items = await new Promise((resolve) => {
+                try {
+                    const tx = db.transaction(IDB_STORE, "readonly");
+                    const req = tx.objectStore(IDB_STORE).getAll();
+                    req.onsuccess = () => resolve(req.result || []);
+                    req.onerror = () => resolve([]);
+                } catch (_) { resolve([]); }
+            });
+            if (items.length > 0) {
+                const map = {};
+                items.forEach(p => { if (p && p.project_name) map[p.project_name] = p; });
+                return map;
+            }
+        }
+        // Migrate from localStorage or seed defaults
+        let seeded = null;
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) seeded = parsed;
+            }
+        } catch (_) {}
+        if (!seeded) seeded = JSON.parse(JSON.stringify(DEFAULT_PROJECTS));
+        await saveStoreAsync(seeded);
+        return seeded;
+    }
+
+    async function saveStoreAsync(store) {
+        const db = await openCacheDb();
+        if (db) {
+            await new Promise((resolve) => {
+                try {
+                    const tx = db.transaction(IDB_STORE, "readwrite");
+                    const os = tx.objectStore(IDB_STORE);
+                    os.clear();
+                    Object.values(store).forEach(p => os.put(p));
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => resolve();
+                } catch (_) { resolve(); }
+            });
+        }
+        // Keep lightweight mirror in localStorage when within quota
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+        } catch (_) {}
+    }
+
+    function formatWavesList(wavesObj) {
+        return Object.entries(wavesObj || {}).map(([filename, val]) => {
+            if (val && typeof val === "object") {
+                return { filename, timestamp: val.timestamp || nowStr() };
+            }
+            return { filename, timestamp: nowStr() };
+        });
+    }
 
     function nowStr() {
         return new Date().toISOString().replace("T", " ").slice(0, 19);
@@ -297,7 +384,14 @@ endmodule
             });
         }
 
-        const entryTb = (req.entry_tb && req.files[req.entry_tb] !== undefined) ? req.entry_tb : "testbench.sv";
+        let entryTb = (req.entry_tb && req.files[req.entry_tb] !== undefined) ? req.entry_tb : null;
+        if (!entryTb) {
+            const fnames = Object.keys(req.files);
+            entryTb = fnames.find(f => f.startsWith("tb_") || f.startsWith("testbench"))
+                || fnames.find(f => /\binitial\b/.test(String(req.files[f])) && String(req.files[f]).includes("endmodule"))
+                || fnames.find(f => String(req.files[f]).includes("endmodule"))
+                || fnames[0];
+        }
         const processedFiles = Object.assign({}, req.files);
         const dumpRegex = /\$(dumpfile|dumpvars)\b/;
         const hardcodedLocations = [];
@@ -330,13 +424,20 @@ endmodule
         let targetVcdName = (req.vcd_filename || "trace.vcd").trim();
         if (!targetVcdName.endsWith(".vcd")) targetVcdName += ".vcd";
 
-        if (req.enable_vcd && !hasHardcodedVcd && processedFiles[entryTb] !== undefined) {
-            const tbSrc = processedFiles[entryTb];
-            const endmodPos = tbSrc.lastIndexOf("endmodule");
-            if (endmodPos !== -1) {
-                const levels = (req.vcd_levels !== undefined && req.vcd_levels !== null && req.vcd_levels >= 0) ? req.vcd_levels : 0;
-                const injected = `\n// [CAS Auto-Generated VCD Waveform Injection]\ninitial begin\n    $dumpfile("${targetVcdName}");\n    $dumpvars(${levels});\nend\n\n`;
-                processedFiles[entryTb] = tbSrc.slice(0, endmodPos) + injected + tbSrc.slice(endmodPos);
+        if (req.enable_vcd && !hasHardcodedVcd) {
+            let vcdTarget = (entryTb && processedFiles[entryTb] && processedFiles[entryTb].includes("endmodule")) ? entryTb : null;
+            if (!vcdTarget) {
+                vcdTarget = Object.keys(processedFiles).find(f => /\binitial\b/.test(processedFiles[f]) && processedFiles[f].includes("endmodule"))
+                    || Object.keys(processedFiles).find(f => processedFiles[f].includes("endmodule"));
+            }
+            if (vcdTarget) {
+                const tbSrc = processedFiles[vcdTarget];
+                const endmodPos = tbSrc.lastIndexOf("endmodule");
+                if (endmodPos !== -1) {
+                    const levels = (req.vcd_levels !== undefined && req.vcd_levels !== null && req.vcd_levels >= 0) ? req.vcd_levels : 0;
+                    const injected = `\n// [CAS Auto-Generated VCD Waveform Injection]\ninitial begin\n    $dumpfile("${targetVcdName}");\n    $dumpvars(${levels});\nend\n\n`;
+                    processedFiles[vcdTarget] = tbSrc.slice(0, endmodPos) + injected + tbSrc.slice(endmodPos);
+                }
             }
         }
 
@@ -471,6 +572,16 @@ endmodule
             }
         }
 
+        if (vcdContent && vcdFile && req.project_name) {
+            const store = await loadStoreAsync();
+            if (store[req.project_name]) {
+                store[req.project_name].waves = store[req.project_name].waves || {};
+                store[req.project_name].waves[vcdFile] = { vcd: vcdContent, timestamp: nowStr() };
+                store[req.project_name].last_modified = nowStr();
+                await saveStoreAsync(store);
+            }
+        }
+
         return jsonResponse({
             status: exitCode === 0 ? "success" : "error",
             output: cleanOutput.trim() || (exitCode === 0 ? "[CAS] Simulation finished." : "[CAS] Simulation failed."),
@@ -489,11 +600,12 @@ endmodule
 
         const method = (init.method || "GET").toUpperCase();
         const body = init.body ? JSON.parse(init.body) : {};
-        const store = loadStore();
 
         if (url === "/api/simulate" && method === "POST") {
             return await handleSimulate(body);
         }
+
+        const store = await loadStoreAsync();
 
         if (url === "/api/projects" && method === "GET") {
             const projects = Object.values(store).map((p) => ({
@@ -510,7 +622,7 @@ endmodule
             const existing = store[name] || { waves: {} };
             const waves = Object.assign({}, existing.waves || {});
             if (body.vcd_filename && body.vcd_content) {
-                waves[body.vcd_filename] = body.vcd_content;
+                waves[body.vcd_filename] = { vcd: body.vcd_content, timestamp: nowStr() };
             }
             store[name] = {
                 project_name: name,
@@ -521,8 +633,8 @@ endmodule
                 extra_args: (body.settings && body.settings.extra_args) || [],
                 waves
             };
-            saveStore(store);
-            return jsonResponse({ status: "saved", project_name: name, waves: Object.keys(waves) });
+            await saveStoreAsync(store);
+            return jsonResponse({ status: "success", project_name: name, waves: formatWavesList(waves) });
         }
 
         if (url === "/api/projects/rename" && method === "POST") {
@@ -533,8 +645,8 @@ endmodule
             proj.project_name = new_name;
             proj.last_modified = nowStr();
             store[new_name] = proj;
-            saveStore(store);
-            return jsonResponse({ status: "renamed", project_name: new_name });
+            await saveStoreAsync(store);
+            return jsonResponse({ status: "success", new_name, project_name: new_name });
         }
 
         const waveMatch = url.match(/^\/api\/projects\/([^/]+)\/waves\/([^/]+)$/);
@@ -544,14 +656,15 @@ endmodule
             const proj = store[pname];
             if (!proj) return jsonResponse({ detail: "Project not found" }, 404);
             if (method === "GET") {
-                const vcd = proj.waves && proj.waves[wname];
+                const entry = proj.waves && proj.waves[wname];
+                const vcd = (entry && typeof entry === "object") ? entry.vcd : entry;
                 if (!vcd) return jsonResponse({ detail: "Wave not found" }, 404);
                 return jsonResponse({ filename: wname, vcd });
             }
             if (method === "DELETE") {
                 if (proj.waves) delete proj.waves[wname];
-                saveStore(store);
-                return jsonResponse({ status: "deleted" });
+                await saveStoreAsync(store);
+                return jsonResponse({ status: "success" });
             }
         }
 
@@ -567,13 +680,13 @@ endmodule
                     settings: proj.settings || {},
                     status: proj.status || {},
                     extra_args: proj.extra_args || [],
-                    waves: Object.keys(proj.waves || {})
+                    waves: formatWavesList(proj.waves)
                 });
             }
             if (method === "DELETE") {
                 delete store[pname];
-                saveStore(store);
-                return jsonResponse({ status: "deleted" });
+                await saveStoreAsync(store);
+                return jsonResponse({ status: "success" });
             }
         }
 
